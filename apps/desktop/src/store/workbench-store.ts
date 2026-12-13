@@ -13,6 +13,7 @@ import type {
   PendingApproval,
   PermissionMode,
   ProviderProfile,
+  ReplayCheckOutcome,
   SessionDetailPayload,
   SessionRecord,
   SessionSearchHit,
@@ -71,6 +72,7 @@ interface WorkbenchStore {
   verificationState: VerificationRunState | null;
   detections: VerifierDetectionInfo[];
   todos: TodoItem[];
+  replayChecks: ReplayCheckOutcome[];
   pendingApprovals: PendingApproval[];
   changedFiles: ChangedFileItem[];
 
@@ -104,6 +106,9 @@ interface WorkbenchStore {
   compactNow: () => Promise<void>;
   clearStubCache: () => Promise<void>;
   runVerificationNow: () => Promise<void>;
+  runReplayChecksNow: () => Promise<void>;
+  removeReplayCheck: (checkId: string) => Promise<void>;
+  clearReplayChecks: () => Promise<void>;
   respondApproval: (approvalId: string, approved: boolean) => Promise<void>;
   refreshChangedFiles: () => Promise<void>;
   setDockOpen: (open: boolean) => void;
@@ -144,6 +149,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   verificationState: null,
   detections: [],
   todos: [],
+  replayChecks: [],
   pendingApprovals: [],
   changedFiles: [],
 
@@ -298,6 +304,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       verificationState: detail.verificationState,
       detections: detail.detections,
       todos: detail.todos,
+      replayChecks: detail.replayChecks ?? [],
       pendingApprovals: detail.pendingApprovals,
       projectInstructionSources: detail.projectInstructionSources ?? [],
       skills: detail.skills ?? [],
@@ -314,7 +321,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     if (get().activeSessionId === sessionId) {
       const next = sessions.find((s) => s.workspaceId === get().activeWorkspaceId) ?? sessions[0];
       if (next) await get().selectSession(next.id);
-      else set({ activeSessionId: null, messages: [], telemetry: null, verificationState: null });
+      else
+        set({
+          activeSessionId: null,
+          messages: [],
+          telemetry: null,
+          verificationState: null,
+          replayChecks: [],
+        });
     }
   },
 
@@ -401,6 +415,34 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     if (!sessionId) return;
     set({ dockOpen: true, dockTab: "verification" });
     await daemonClient.call("verification.runNow", { sessionId });
+  },
+
+  async runReplayChecksNow() {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.run", {
+      sessionId,
+    });
+    set({ replayChecks: res.checks });
+  },
+
+  async removeReplayCheck(checkId) {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.remove", {
+      sessionId,
+      checkId,
+    });
+    set({ replayChecks: res.checks });
+  },
+
+  async clearReplayChecks() {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.clear", {
+      sessionId,
+    });
+    set({ replayChecks: res.checks });
   },
 
   async respondApproval(approvalId, approved) {
@@ -534,6 +576,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       }
       case "todos.updated": {
         set({ todos: ev.todos });
+        break;
+      }
+      case "replay.updated": {
+        set({ replayChecks: ev.checks });
         break;
       }
     }

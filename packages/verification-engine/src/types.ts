@@ -137,6 +137,8 @@ export interface VerificationPipelineOptions {
   pluginConfig?: Record<string, unknown>;
   continueWorker: WorkerContinuationFn;
   runSemanticReview?: SemanticReviewFn;
+  /** Optional cross-plugin audit pass (e.g. file-backed Contract Replay + explicit task contracts). */
+  extraAudit?: (ctx: VerifierContext, report: AuditReport) => Promise<AuditFinding[]>;
   onStateChange?: (state: VerificationRunState) => void;
   signal: AbortSignal;
 }

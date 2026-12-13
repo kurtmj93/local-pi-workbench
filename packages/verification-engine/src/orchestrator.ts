@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type {
   PreviewArtifactDTO,
+  RegressionResultDTO,
   VerificationRoundRecord,
   VerificationRunState,
 } from "@pi-workbench/shared";
+import { countErrorsByCategory, mergeAuditFindings } from "./report.js";
 import {
   buildRollbackContextPrompt,
   buildSemanticCleanupPrompt,
@@ -88,6 +90,41 @@ export async function runVerificationPipeline(
     signal,
   });
 
+  const runCombinedAudit = async (): Promise<AuditReport> => {
+    const ctx = makeCtx();
+    const base = await plugin.audit(ctx);
+    if (!options.extraAudit || signal.aborted) return base;
+    const extraFindings = await options.extraAudit(ctx, base);
+    return mergeAuditFindings(base, extraFindings);
+  };
+
+  const checkRegressed = (before: AuditReport, after: AuditReport): RegressionResultDTO => {
+    const preCats = countErrorsByCategory(before);
+    const postCats = countErrorsByCategory(after);
+    const preReplay = (preCats.contract_replay ?? 0) + (preCats.explicit_contract ?? 0);
+    const postReplay = (postCats.contract_replay ?? 0) + (postCats.explicit_contract ?? 0);
+    if (postReplay > preReplay) {
+      const preKeys = new Set(
+        before.findings
+          .filter((f) => f.severity === "error")
+          .map((f) => `${f.category}|${f.path}|${f.location ?? ""}|${f.message}`),
+      );
+      const newErrors = after.findings.filter(
+        (f) =>
+          f.severity === "error" &&
+          (f.category === "contract_replay" || f.category === "explicit_contract") &&
+          !preKeys.has(`${f.category}|${f.path}|${f.location ?? ""}|${f.message}`),
+      );
+      return {
+        regressed: true,
+        reason: `contract replay errors worsened (${preReplay} -> ${postReplay})`,
+        worsenedCategories: { contract_replay: { before: preReplay, after: postReplay } },
+        newErrors,
+      };
+    }
+    return plugin.regressed(before, after);
+  };
+
   const refreshPreviews = async (report: AuditReport): Promise<PreviewArtifactDTO[]> => {
     if (!plugin.capturePreviews || signal.aborted) return state.previews;
     state.phase = "capturing_previews";
@@ -106,7 +143,7 @@ export async function runVerificationPipeline(
   state.phase = "auditing";
   emit();
   const auditT0 = Date.now();
-  let report = await plugin.audit(makeCtx());
+  let report = await runCombinedAudit();
   state.latestReport = report.toDTO();
   state.timeline.push({
     id: randomUUID(),
@@ -172,8 +209,8 @@ export async function runVerificationPipeline(
 
       state.phase = "auditing";
       emit();
-      const postReport = await plugin.audit(makeCtx());
-      const regression = plugin.regressed(preReport, postReport);
+      const postReport = await runCombinedAudit();
+      const regression = checkRegressed(preReport, postReport);
 
       if (config.snapshotRollback && snap && regression.regressed) {
         const restored = await plugin.restore(makeCtx(), snap);
@@ -315,8 +352,8 @@ export async function runVerificationPipeline(
 
         state.phase = "auditing";
         emit();
-        let postSem = await plugin.audit(makeCtx());
-        let semReg = plugin.regressed(report, postSem);
+        let postSem = await runCombinedAudit();
+        let semReg = checkRegressed(report, postSem);
 
         // Allow 1 targeted cleanup round before rolling back semantic improvements!
         if (config.snapshotRollback && semSnap && semReg.regressed && !signal.aborted) {
@@ -332,8 +369,8 @@ export async function runVerificationPipeline(
             if (cleanupTurn.finalMessage.trim()) {
               currentFinalMessage = cleanupTurn.finalMessage.trim();
             }
-            postSem = await plugin.audit(makeCtx());
-            semReg = plugin.regressed(report, postSem);
+            postSem = await runCombinedAudit();
+            semReg = checkRegressed(report, postSem);
             state.timeline.push({
               id: randomUUID(),
               stage: "semantic_cleanup",

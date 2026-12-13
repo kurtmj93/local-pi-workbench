@@ -7,6 +7,7 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Trash2,
   X,
 } from "lucide-react";
 import { useState } from "react";
@@ -22,11 +23,15 @@ export function WorkbenchDock() {
     sessions,
     activeSessionId,
     verificationState,
+    replayChecks,
     telemetry,
     contextEvents,
     changedFiles,
     refreshChangedFiles,
     updateSession,
+    runReplayChecksNow,
+    removeReplayCheck,
+    clearReplayChecks,
   } = useWorkbenchStore();
 
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -106,9 +111,93 @@ export function WorkbenchDock() {
       </div>
 
       <div className="flex-1 overflow-y-auto p-3 text-xs">
-        {/* TAB 1: VERIFICATION FINDINGS & TIMELINE */}
+        {/* TAB 1: VERIFICATION FINDINGS, CONTRACT REPLAY & TIMELINE */}
         {dockTab === "verification" && (
           <div className="space-y-4">
+            {/* Registered File-Backed Contract Replay Checks */}
+            {(replayChecks.length > 0 || session?.verificationConfig.contractReplay !== false) && (
+              <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="font-semibold text-zinc-200">
+                    Contract Replay Checks ({replayChecks.length})
+                  </span>
+                  {replayChecks.length > 0 && (
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => void runReplayChecksNow()}
+                        className="flex items-center gap-1 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-zinc-800"
+                        title="Re-read files on disk and replay all registered checks now"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                        Replay All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void clearReplayChecks()}
+                        className="rounded border border-zinc-800 p-1 text-zinc-500 hover:text-rose-400"
+                        title="Clear all registered replay checks"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {replayChecks.length === 0 ? (
+                  <div className="text-[11px] leading-relaxed text-zinc-500">
+                    No file-backed checks registered yet. When the agent calls{" "}
+                    <code className="text-zinc-300">check_contract</code> on saved{" "}
+                    <code className="text-zinc-300">.json</code> /{" "}
+                    <code className="text-zinc-300">.csv</code> /{" "}
+                    <code className="text-zinc-300">.xlsx</code> outputs, passing checks register
+                    here and replay automatically after edits.
+                  </div>
+                ) : (
+                  <div className="max-h-64 space-y-1.5 overflow-y-auto">
+                    {replayChecks.map((chk) => {
+                      const badgeCls =
+                        chk.status === "PASS"
+                          ? "bg-emerald-500/20 text-emerald-300"
+                          : chk.status === "SENSITIVE"
+                            ? "bg-amber-500/20 text-amber-300"
+                            : chk.status === "FAIL"
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "bg-zinc-800 text-zinc-400";
+                      return (
+                        <div
+                          key={chk.id}
+                          className="rounded-lg border border-zinc-800/90 bg-zinc-900/70 p-2"
+                        >
+                          <div className="flex items-center gap-1.5">
+                            <span className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-semibold ${badgeCls}`}>
+                              {chk.status}
+                            </span>
+                            <span className="truncate font-mono text-[11px] font-semibold text-zinc-200">
+                              {chk.id}
+                            </span>
+                            <span className="truncate text-[10px] text-zinc-500">
+                              ({chk.source})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void removeReplayCheck(chk.id)}
+                              className="ml-auto rounded p-0.5 text-zinc-500 hover:bg-zinc-800 hover:text-zinc-200"
+                              title="Remove check from replay registry"
+                            >
+                              <X className="h-3 w-3" />
+                            </button>
+                          </div>
+                          <div className="mt-1 font-mono text-[10px] leading-snug text-zinc-400">
+                            {chk.detail}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
             {!verificationState || verificationState.timeline.length === 0 ? (
               <div className="rounded-xl border border-zinc-800 bg-zinc-950/60 p-4 text-zinc-400">
                 No verification runs yet. Enable <strong>Deterministic Audit</strong> in the

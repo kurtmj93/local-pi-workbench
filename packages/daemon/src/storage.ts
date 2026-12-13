@@ -20,6 +20,7 @@ import type {
   ContextEventRecord,
   ContextTelemetrySnapshot,
   ProviderProfile,
+  ReplayCheckOutcome,
   SessionRecord,
   SessionSearchHit,
   TodoItem,
@@ -37,6 +38,7 @@ export function defaultVerificationConfig(): VerificationConfig {
     autoRepair: true,
     maxRepairRounds: 3,
     snapshotRollback: true,
+    contractReplay: true,
     semanticReview: false,
     semanticReviewMode: "in_context",
     swe: {},
@@ -344,6 +346,10 @@ export class WorkbenchStorage {
     if (srcTodos.length > 0) {
       this.saveTodos(forked.id, srcTodos);
     }
+    const srcReplay = this.loadReplayChecks(sourceSessionId);
+    if (srcReplay.length > 0) {
+      this.saveReplayChecks(forked.id, srcReplay);
+    }
     return forked;
   }
 
@@ -444,6 +450,17 @@ export class WorkbenchStorage {
 
   saveTodos(sessionId: string, todos: TodoItem[]): void {
     writeJson(path.join(this.sessionDir(sessionId), "todos.json"), todos);
+  }
+
+  loadReplayChecks(sessionId: string): ReplayCheckOutcome[] {
+    return readJson<ReplayCheckOutcome[]>(
+      path.join(this.sessionDir(sessionId), "replay-checks.json"),
+      [],
+    );
+  }
+
+  saveReplayChecks(sessionId: string, checks: ReplayCheckOutcome[]): void {
+    writeJson(path.join(this.sessionDir(sessionId), "replay-checks.json"), checks);
   }
 
   loadTelemetry(sessionId: string): ContextTelemetrySnapshot | null {

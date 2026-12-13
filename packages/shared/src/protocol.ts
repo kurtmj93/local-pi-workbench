@@ -1,5 +1,6 @@
 import type { ContextEventRecord, ContextPruningConfig, ContextTelemetrySnapshot } from "./context.js";
 import type {
+  ReplayCheckOutcome,
   VerificationConfig,
   VerificationRunState,
   VerifierDetectionInfo,
@@ -245,6 +246,11 @@ export type DaemonEvent =
       type: "todos.updated";
       sessionId: string;
       todos: TodoItem[];
+    }
+  | {
+      type: "replay.updated";
+      sessionId: string;
+      checks: ReplayCheckOutcome[];
     };
 
 export interface SkillSummary {
@@ -266,4 +272,5 @@ export interface SessionDetailPayload {
   projectInstructionSources: string[];
   skills: SkillSummary[];
   mcpStatuses: McpServerStatus[];
+  replayChecks: ReplayCheckOutcome[];
 }

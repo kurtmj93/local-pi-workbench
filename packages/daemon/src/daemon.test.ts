@@ -258,9 +258,34 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
 
     const tools = createWorkbenchTools({
       workspaceDir: repoDir,
+      checkContract: async () => "ok PASS",
       inspectSubagent: async () => "summary",
     });
+    assert.ok(tools.some((t) => t.name === "check_contract"));
     assert.ok(tools.some((t) => t.name === "inspect_subagent"));
+
+    // Verify replay RPC lifecycle via daemon
+    writeFileSync(path.join(repoDir, "out.json"), JSON.stringify({ count: 5, limit: 10 }), "utf8");
+    const detail1 = await daemon.handleRpc({
+      id: "d1",
+      method: "sessions.get",
+      params: { sessionId: sessId },
+    });
+    assert.deepEqual((detail1.result as { replayChecks: unknown[] }).replayChecks, []);
+
+    const rerun = await daemon.handleRpc({
+      id: "rr1",
+      method: "replay.run",
+      params: { sessionId: sessId },
+    });
+    assert.deepEqual((rerun.result as { checks: unknown[] }).checks, []);
+
+    const clr = await daemon.handleRpc({
+      id: "rc1",
+      method: "replay.clear",
+      params: { sessionId: sessId },
+    });
+    assert.deepEqual((clr.result as { checks: unknown[] }).checks, []);
   } finally {
     await daemon.stop();
     rmSync(dataDir, { recursive: true, force: true });

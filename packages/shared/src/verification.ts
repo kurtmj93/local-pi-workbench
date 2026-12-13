@@ -94,6 +94,8 @@ export interface VerificationConfig {
   maxRepairRounds: number;
   /** [ ] Snapshot & Rollback on Regression */
   snapshotRollback: boolean;
+  /** [ ] Contract Replay (exposes check_contract tool + auto-replays registered file-backed checks) */
+  contractReplay?: boolean;
   /** [ ] Semantic Self-Review */
   semanticReview: boolean;
   /** In-context warm cache vs fresh independent read-only subagent */
@@ -159,4 +161,43 @@ export interface VerifierDetectionInfo {
   confidence: number;
   summary?: string;
   suggestedConfig?: Record<string, unknown>;
+}
+
+export interface ReplayCheckFileRef {
+  file: string;
+  path?: Array<string | number>;
+  keys?: boolean;
+  column?: string;
+  sheet?: string;
+  cell?: string;
+  reduce?: "min" | "max" | "sum";
+  unit?: string;
+}
+
+export type ReplayCheckInputValue = number | Array<number | string> | ReplayCheckFileRef;
+
+export interface ReplayCheckSpec {
+  id: string;
+  source: string;
+  inputs: Record<string, ReplayCheckInputValue>;
+  ids?: [string, string];
+  field?: string;
+  type?: "number" | "integer" | "string" | "boolean" | "object" | "array";
+  enum?: unknown[];
+  lhs?: string;
+  op?: "<=" | ">=" | "==";
+  rhs?: string;
+  tolerance?: number;
+  sweep?: Record<string, number[]>;
+}
+
+export type ReplayCheckStatus = "PASS" | "SENSITIVE" | "FAIL" | "UNKNOWN";
+
+export interface ReplayCheckOutcome {
+  id: string;
+  source: string;
+  status: ReplayCheckStatus;
+  detail: string;
+  updatedAt: number;
+  spec: ReplayCheckSpec;
 }

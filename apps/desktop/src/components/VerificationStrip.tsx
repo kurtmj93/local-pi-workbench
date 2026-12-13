@@ -8,6 +8,7 @@ export function VerificationStrip() {
     activeSessionId,
     verificationState,
     detections,
+    replayChecks,
     isRunning,
     updateSession,
     runVerificationNow,
@@ -147,6 +148,39 @@ export function VerificationStrip() {
             className="accent-emerald-500"
           />
           <span>Snapshot &amp; Rollback</span>
+        </label>
+
+        {/* Toggle 4: Contract Replay */}
+        <label
+          className="flex cursor-pointer items-center gap-1.5 text-zinc-300"
+          title="Expose check_contract tool and automatically replay saved file-backed checks on every audit pass"
+        >
+          <input
+            type="checkbox"
+            checked={vc.contractReplay !== false}
+            onChange={(e) => patchVc({ contractReplay: e.target.checked })}
+            className="accent-emerald-500"
+          />
+          <span>Contract Replay</span>
+          {replayChecks.length > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                setDockTab("verification");
+              }}
+              className={`rounded-full px-1.5 py-0.2 font-mono text-[10px] ${
+                replayChecks.some((c) => c.status === "FAIL" || c.status === "UNKNOWN")
+                  ? "bg-rose-500/20 text-rose-300"
+                  : replayChecks.some((c) => c.status === "SENSITIVE")
+                    ? "bg-amber-500/20 text-amber-300"
+                    : "bg-emerald-500/20 text-emerald-300"
+              }`}
+              title="View registered file-backed replay checks"
+            >
+              {replayChecks.length}
+            </button>
+          )}
         </label>
 
         {/* Toggle 4: Semantic Self-Review */}

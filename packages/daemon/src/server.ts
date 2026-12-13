@@ -379,6 +379,7 @@ export class WorkbenchDaemonServer {
             projectInstructionSources: ctrl.getProjectInstructionSources(),
             skills: ctrl.getDiscoveredSkills(),
             mcpStatuses,
+            replayChecks: this.storage.loadReplayChecks(sessionId),
           };
           return { id: req.id, result: payload };
         }
@@ -407,6 +408,7 @@ export class WorkbenchDaemonServer {
             };
           }
           const saved = this.storage.saveSession(session);
+          this.controllers.get(sessionId)?.refreshTools();
           return { id: req.id, result: { session: saved } };
         }
 
@@ -468,6 +470,25 @@ export class WorkbenchDaemonServer {
           const ctrl = this.getController(sessionId);
           void ctrl.runManualVerification().catch(() => undefined);
           return { id: req.id, result: { started: true } };
+        }
+
+        case "replay.run": {
+          const sessionId = String(p.sessionId ?? "");
+          const checks = this.getController(sessionId).replayAllChecks();
+          return { id: req.id, result: { checks } };
+        }
+
+        case "replay.remove": {
+          const sessionId = String(p.sessionId ?? "");
+          const checkId = String(p.checkId ?? "");
+          const checks = this.getController(sessionId).removeReplayCheck(checkId);
+          return { id: req.id, result: { checks } };
+        }
+
+        case "replay.clear": {
+          const sessionId = String(p.sessionId ?? "");
+          const checks = this.getController(sessionId).clearReplayChecks();
+          return { id: req.id, result: { checks } };
         }
 
         case "permission.respond": {

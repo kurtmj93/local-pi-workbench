@@ -94,6 +94,31 @@ export function createAuditReport(params: {
   };
 }
 
+export function mergeAuditFindings(
+  base: AuditReport,
+  extraFindings: AuditFinding[],
+  extraCheckedFiles: string[] = [],
+): AuditReport {
+  if (extraFindings.length === 0 && extraCheckedFiles.length === 0) {
+    return base;
+  }
+  const checkedSet = new Set(base.checkedFiles);
+  for (const f of extraCheckedFiles) checkedSet.add(f);
+  return createAuditReport({
+    pluginId: base.pluginId,
+    checkedFiles: Array.from(checkedSet),
+    missingTargets: base.missingTargets,
+    findings: [...base.findings, ...extraFindings],
+    metrics: {
+      ...base.metrics,
+      replayErrors: extraFindings.filter(
+        (f) => f.severity === "error" && (f.category === "contract_replay" || f.category === "explicit_contract"),
+      ).length,
+    },
+    durationMs: base.durationMs,
+  });
+}
+
 export function countErrorsByCategory(report: AuditReport): Record<string, number> {
   const counts: Record<string, number> = {};
   if (report.missingTargets.length > 0) {

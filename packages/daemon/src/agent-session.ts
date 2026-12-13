@@ -25,10 +25,17 @@ import type {
   PendingApproval,
   PreviewArtifactDTO,
   ProviderProfile,
+  ReplayCheckOutcome,
   SessionRecord,
   VerificationRunState,
 } from "@pi-workbench/shared";
-import { runVerificationPipeline } from "@pi-workbench/verification-engine";
+import {
+  auditExplicitFileContracts,
+  registerReplayChecks,
+  replayOutcomesToFindings,
+  runReplayChecks,
+  runVerificationPipeline,
+} from "@pi-workbench/verification-engine";
 import { VerifierRegistry } from "@pi-workbench/verifiers";
 import type { McpManager } from "./mcp-manager.js";
 import { buildPiModelBinding } from "./model-factory.js";
@@ -103,6 +110,7 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
     `You are an autonomous local engineering assistant operating in workspace: ${workspaceDir}.`,
     "Inspect files before editing, make focused verified changes, and use `edit` or `edit_lines` instead of rewriting large files.",
     "Use `todo_write` on multi-step tasks so progress survives long runs and compactions.",
+    "Use `check_contract` to lock in file-backed quantitative invariants, unit-checked formulas, ID-set parity, or schema/field checks on saved .json/.csv/.xlsx outputs — registered checks replay automatically after later edits.",
     "Use `inspect_subagent` when you need to read/search multiple large files or logs without crowding your main KV-cached context.",
     "Keep shell commands concise and inspect errors directly before retrying.",
     "When done, summarize what you changed, created, and verified with exact file paths.",
@@ -311,6 +319,47 @@ export class SessionController {
     return discoverSkills(workspaceDir, this.storage.dataDir);
   }
 
+  handleCheckContract(checksJson: string): string {
+    const { workspaceDir } = this.getSessionAndWorkspace();
+    const existing = this.storage.loadReplayChecks(this.sessionId);
+    const { registry, outputText } = registerReplayChecks({
+      workspaceDir,
+      existing,
+      rawJson: checksJson,
+    });
+    this.storage.saveReplayChecks(this.sessionId, registry);
+    this.emit({ type: "replay.updated", sessionId: this.sessionId, checks: registry });
+    return outputText;
+  }
+
+  replayAllChecks(): ReplayCheckOutcome[] {
+    const { workspaceDir } = this.getSessionAndWorkspace();
+    const existing = this.storage.loadReplayChecks(this.sessionId);
+    if (existing.length === 0) return [];
+    const updated = runReplayChecks(
+      workspaceDir,
+      existing.map((c) => c.spec),
+    );
+    this.storage.saveReplayChecks(this.sessionId, updated);
+    this.emit({ type: "replay.updated", sessionId: this.sessionId, checks: updated });
+    return updated;
+  }
+
+  removeReplayCheck(checkId: string): ReplayCheckOutcome[] {
+    const next = this.storage
+      .loadReplayChecks(this.sessionId)
+      .filter((c) => c.id !== checkId);
+    this.storage.saveReplayChecks(this.sessionId, next);
+    this.emit({ type: "replay.updated", sessionId: this.sessionId, checks: next });
+    return next;
+  }
+
+  clearReplayChecks(): ReplayCheckOutcome[] {
+    this.storage.saveReplayChecks(this.sessionId, []);
+    this.emit({ type: "replay.updated", sessionId: this.sessionId, checks: [] });
+    return [];
+  }
+
   private getSessionAndWorkspace(): {
     session: SessionRecord;
     workspaceDir: string;
@@ -404,6 +453,8 @@ export class SessionController {
   }
 
   private buildFullToolList(workspaceDir: string) {
+    const session = this.storage.getSession(this.sessionId);
+    const contractReplayEnabled = session?.verificationConfig.contractReplay !== false;
     const builtin = createWorkbenchTools({
       workspaceDir,
       onFileTouched: (rel) => this.touchedFiles.add(rel),
@@ -411,6 +462,11 @@ export class SessionController {
         this.storage.saveTodos(this.sessionId, todos);
         this.emit({ type: "todos.updated", sessionId: this.sessionId, todos });
       },
+      ...(contractReplayEnabled
+        ? {
+            checkContract: async (checksJson: string) => this.handleCheckContract(checksJson),
+          }
+        : {}),
       inspectSubagent: (task, paths, signal) => this.runInspectSubagent(task, paths, signal),
     });
     const mcpTools = this.mcpManager.buildAgentTools();
@@ -1107,6 +1163,23 @@ export class SessionController {
       runSemanticReview: async ({ mode, systemPrompt, prompt, images }) => {
         return this.runReadOnlySemanticReview({ mode, systemPrompt, prompt, images, signal });
       },
+      extraAudit:
+        vcfg.contractReplay !== false
+          ? async (ctx) => {
+              const findings = auditExplicitFileContracts(ctx.workspaceDir, ctx.instruction);
+              const existing = this.storage.loadReplayChecks(this.sessionId);
+              if (existing.length > 0) {
+                const replayed = runReplayChecks(
+                  ctx.workspaceDir,
+                  existing.map((c) => c.spec),
+                );
+                this.storage.saveReplayChecks(this.sessionId, replayed);
+                this.emit({ type: "replay.updated", sessionId: this.sessionId, checks: replayed });
+                findings.push(...replayOutcomesToFindings(replayed));
+              }
+              return findings;
+            }
+          : undefined,
       onStateChange: (state) => {
         const enriched: VerificationRunState = {
           ...state,
