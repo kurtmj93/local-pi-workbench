@@ -388,13 +388,13 @@ export function SettingsModal() {
                         className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
                       >
                         <option value="local-tight">
-                          Local Tight (96K–128K) — flush @ 40K chars · keep 6 tools / 3 imgs / 6 unsigned thinking
+                          Local Tight (96K–128K) — flush @ 40K chars · keep 6 tools / 3 imgs / 12 thinking + vision
                         </option>
                         <option value="local-large">
-                          Local Large (160K–256K) — flush @ 60K chars · keep 8 tools / 4 imgs / 8 unsigned thinking
+                          Local Large (160K–256K) — flush @ 60K chars · keep 8 tools / 4 imgs / 16 thinking + vision
                         </option>
                         <option value="cloud">
-                          Cloud (200K–1M) — flush @ 100K chars · keep 8 tools / 4 imgs (signed thinking untouched)
+                          Cloud (200K–1M) — flush @ 100K chars · keep 8 tools / 4 imgs / 12 unsigned + vision (signed untouched)
                         </option>
                         <option value="off">
                           Off — disable batched pruning (warm compaction @ 90% only)

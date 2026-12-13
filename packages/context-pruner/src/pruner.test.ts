@@ -3,8 +3,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import { CONTEXT_PRESETS, resolvePruningConfig } from "./presets.js";
 import {
   countStubCategories,
+  DEFAULT_PRUNE_KEEP_RECENT_THINKING,
   loadStubCache,
   pruneOldToolResults,
   saveStubCache,
@@ -276,4 +278,120 @@ test("stub-cache persists atomically across reloads and respects custom protecte
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("vision-turn thinking is preserved after image reads and user images even after raw images age out", () => {
+  const userImgMsg = {
+    role: "user",
+    content: [
+      { type: "text", text: "Check this Blender render" },
+      { type: "image", data: "BBBB", mimeType: "image/png" },
+    ],
+  };
+  const messages: Array<Record<string, unknown>> = [
+    // User-pasted screenshot followed by assistant analyzing it in <thinking>
+    userImgMsg,
+    assistantToolTurn("call-after-user-img", 15_000, { sig: "reasoning_content" }),
+    // Tool image read followed by assistant transcribing visual details in <thinking>
+    imgMsg("img-sheet-1", "/app/render_iso.png"),
+    assistantToolTurn("call-after-img", 15_000, { sig: "reasoning_content" }),
+    // Parallel tool results (text + image) followed by assistant transcribing details
+    textMsg("txt-par", 500),
+    imgMsg("img-sheet-2", "/app/render_front.png"),
+    assistantToolTurn("call-after-par-img", 15_000, { sig: "reasoning_content" }),
+    // 14 non-vision turns: oldest 2 should prune under keepRecentThinking=12, last 12 stay live
+    ...Array.from({ length: 14 }, (_, i) => [
+      textMsg(`txt-${i}`, 2_000),
+      assistantToolTurn(`call-text-${i}`, 12_000, { sig: "reasoning_content" }),
+    ]).flat(),
+  ];
+
+  const stubCache = new Map<string, string>();
+  const res = pruneOldToolResults(messages, stubCache, {
+    keepRecent: 4,
+    minChars: 1000,
+    batchChars: 40_000,
+    keepRecentImages: 1,
+    imageMaxAgeTools: 4,
+    imageWeightChars: 12_000,
+    minThinkingChars: 400,
+  });
+
+  assert.equal(DEFAULT_PRUNE_KEEP_RECENT_THINKING, 12);
+  assert.equal(res.changed, true);
+  // Early raw PNGs aged out and were stubbed
+  assert.equal(stubCache.has("img-sheet-1"), true);
+  assert.equal(stubCache.has("img-sheet-2"), true);
+  // All three vision-turn thinking blocks remain protected
+  assert.equal(stubCache.has("think:call-after-user-img"), false);
+  assert.equal(stubCache.has("think:call-after-img"), false);
+  assert.equal(stubCache.has("think:call-after-par-img"), false);
+  assert.equal(
+    ((res.messages[1] as { content: Array<Record<string, unknown>> }).content).some(
+      (b) => b.type === "thinking",
+    ),
+    true,
+  );
+  assert.equal(
+    ((res.messages[3] as { content: Array<Record<string, unknown>> }).content).some(
+      (b) => b.type === "thinking",
+    ),
+    true,
+  );
+  assert.equal(
+    ((res.messages[6] as { content: Array<Record<string, unknown>> }).content).some(
+      (b) => b.type === "thinking",
+    ),
+    true,
+  );
+  // Older non-vision turns outside last 12 WERE pruned
+  assert.equal(stubCache.has("think:call-text-0"), true);
+  assert.equal(stubCache.has("think:call-text-1"), true);
+  // Last 12 non-vision turns kept their thinking
+  for (let i = 2; i < 14; i += 1) {
+    assert.equal(stubCache.has(`think:call-text-${i}`), false);
+  }
+
+  // Second pass over the already-stubbed messages still preserves vision-turn thinking
+  const res2 = pruneOldToolResults(res.messages, stubCache, {
+    keepRecent: 4,
+    minChars: 1000,
+    batchChars: 10_000,
+    keepRecentImages: 1,
+    imageMaxAgeTools: 4,
+    imageWeightChars: 12_000,
+    minThinkingChars: 400,
+  });
+  assert.equal(stubCache.has("think:call-after-user-img"), false);
+  assert.equal(stubCache.has("think:call-after-img"), false);
+  assert.equal(stubCache.has("think:call-after-par-img"), false);
+  assert.equal(res2.prunedThinking, 0);
+
+  // Explicit opt-out (preserveVisionThinking: false) allows pruning those turns
+  const optOutCache = new Map<string, string>();
+  const resOptOut = pruneOldToolResults(messages, optOutCache, {
+    keepRecent: 4,
+    minChars: 1000,
+    batchChars: 40_000,
+    keepRecentImages: 1,
+    imageMaxAgeTools: 4,
+    imageWeightChars: 12_000,
+    keepRecentThinking: 12,
+    minThinkingChars: 400,
+    preserveVisionThinking: false,
+  });
+  assert.equal(resOptOut.changed, true);
+  assert.equal(optOutCache.has("think:call-after-user-img"), true);
+  assert.equal(optOutCache.has("think:call-after-img"), true);
+  assert.equal(optOutCache.has("think:call-after-par-img"), true);
+});
+
+test("presets default to 12+ recent thinking turns and preserveVisionThinking enabled", () => {
+  assert.equal(CONTEXT_PRESETS["local-tight"].keepRecentThinking, 12);
+  assert.equal(CONTEXT_PRESETS["local-tight"].preserveVisionThinking, true);
+  assert.equal(CONTEXT_PRESETS["local-large"].keepRecentThinking, 16);
+  assert.equal(CONTEXT_PRESETS["local-large"].preserveVisionThinking, true);
+  assert.equal(CONTEXT_PRESETS.cloud.keepRecentThinking, 12);
+  assert.equal(CONTEXT_PRESETS.cloud.preserveVisionThinking, true);
+  assert.equal(resolvePruningConfig({ preset: "local-tight" }).preserveVisionThinking, true);
 });

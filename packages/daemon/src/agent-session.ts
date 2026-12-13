@@ -464,6 +464,7 @@ export class SessionController {
           imageWeightChars: cfg.imageWeightChars,
           keepRecentThinking: cfg.keepRecentThinking,
           minThinkingChars: cfg.minThinkingChars,
+          preserveVisionThinking: cfg.preserveVisionThinking ?? true,
           pathByCallId: this.pathByCallId,
           protectedPaths: cfg.protectedPaths,
         });
@@ -647,6 +648,7 @@ export class SessionController {
           imageWeightChars: cfg.imageWeightChars,
           keepRecentThinking: cfg.keepRecentThinking,
           minThinkingChars: cfg.minThinkingChars,
+          preserveVisionThinking: cfg.preserveVisionThinking ?? true,
           pathByCallId: this.pathByCallId,
           protectedPaths: cfg.protectedPaths,
         }).messages as Message[];
@@ -933,6 +935,7 @@ export class SessionController {
         imageWeightChars: cfg.imageWeightChars,
         keepRecentThinking: cfg.keepRecentThinking,
         minThinkingChars: cfg.minThinkingChars,
+        preserveVisionThinking: cfg.preserveVisionThinking ?? true,
         pathByCallId: this.pathByCallId,
         protectedPaths: cfg.protectedPaths,
       }).messages;

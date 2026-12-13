@@ -392,7 +392,7 @@ export function WorkbenchDock() {
                   <input
                     type="number"
                     min={-1}
-                    max={40}
+                    max={60}
                     value={session.contextConfig.keepRecentThinking}
                     onChange={(e) =>
                       void updateSession({
@@ -405,6 +405,29 @@ export function WorkbenchDock() {
                     className="w-20 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-right font-mono text-zinc-200"
                   />
                 </label>
+
+                <div>
+                  <label className="flex items-center justify-between">
+                    <span className="text-zinc-300">Preserve Vision-Turn &lt;thinking&gt;</span>
+                    <input
+                      type="checkbox"
+                      checked={session.contextConfig.preserveVisionThinking !== false}
+                      onChange={(e) =>
+                        void updateSession({
+                          contextConfig: {
+                            preset: "custom",
+                            preserveVisionThinking: e.target.checked,
+                          },
+                        })
+                      }
+                      className="accent-emerald-500"
+                    />
+                  </label>
+                  <div className="mt-0.5 text-[10px] text-zinc-500">
+                    Keeps unsigned &lt;thinking&gt; right after image reads or pasted screenshots so
+                    visual details aren&apos;t lost once raw images age out.
+                  </div>
+                </div>
               </div>
               <p className="mt-2.5 text-[10px] leading-relaxed text-zinc-500">
                 Provider safety enforced: only unsigned OpenAI-completions thinking blocks are

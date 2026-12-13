@@ -24,6 +24,8 @@ export interface ContextPruningConfig {
   keepRecentThinking: number;
   /** Minimum unsigned thinking chars in an assistant turn before it becomes prunable. */
   minThinkingChars: number;
+  /** Preserve unsigned thinking on assistant turns immediately following image reads or user images (default true). */
+  preserveVisionThinking?: boolean;
   /** Reuse live KV-cached prefix when compacting instead of cold-prefilling. */
   warmCompact: boolean;
   /** Max summary output tokens during warm compaction. */

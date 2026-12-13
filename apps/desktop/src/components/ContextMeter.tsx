@@ -148,7 +148,11 @@ export function ContextMeter() {
                       ? "all"
                       : session.contextConfig.keepRecentThinking}
                   </span>{" "}
-                  unsigned thinking.{" "}
+                  unsigned thinking
+                  {session.contextConfig.keepRecentThinking >= 0 &&
+                    session.contextConfig.preserveVisionThinking !== false &&
+                    " (+ vision)"}
+                  .{" "}
                   {session.contextConfig.warmCompact ? "Warm" : "Cold"}-compacts @{" "}
                   <span className="font-mono text-zinc-200">
                     {Math.round((session.contextConfig.autoCompactRatio || 0.9) * 100)}%

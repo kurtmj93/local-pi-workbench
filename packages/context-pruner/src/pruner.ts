@@ -10,6 +10,7 @@ export interface PruneOptions {
   imageWeightChars?: number;
   keepRecentThinking?: number;
   minThinkingChars?: number;
+  preserveVisionThinking?: boolean;
   protectedIds?: ReadonlySet<string>;
   pathByCallId?: ReadonlyMap<string, string>;
   protectedPaths?: readonly string[];
@@ -32,8 +33,9 @@ export interface PruneResult<T = unknown> {
 export const DEFAULT_PRUNE_KEEP_RECENT_IMAGES = 3;
 export const DEFAULT_PRUNE_IMAGE_MAX_AGE_TOOLS = 12;
 export const DEFAULT_PRUNE_IMAGE_WEIGHT_CHARS = 12_000;
-export const DEFAULT_PRUNE_KEEP_RECENT_THINKING = 6;
+export const DEFAULT_PRUNE_KEEP_RECENT_THINKING = 12;
 export const DEFAULT_PRUNE_MIN_THINKING_CHARS = 400;
+export const DEFAULT_PRESERVE_VISION_THINKING = true;
 
 export const UNSIGNED_THINKING_SIGNATURES = new Set([
   "",
@@ -154,6 +156,37 @@ function getAssistantThinkingKey(
   return `think:idx:${idx}`;
 }
 
+/**
+ * Returns true if the assistant turn at `assistantIdx` immediately follows an image
+ * read (`read` image, `inspect_drawing`, already-stubbed image read, or user image
+ * message). Those turns often transcribe visual details exclusively inside `<thinking>`,
+ * so preserving their reasoning prevents visual amnesia once the raw image ages out.
+ */
+function followsImageMessage(
+  messages: unknown[],
+  assistantIdx: number,
+  infoByIdx: ReadonlyMap<number, { text: string; hasImage: boolean; imageCount: number }>,
+  stubCache: ReadonlyMap<string, string>,
+): boolean {
+  for (let j = assistantIdx - 1; j >= 0; j -= 1) {
+    const prev = messages[j] as Record<string, unknown> | null;
+    if (!prev || typeof prev !== "object") continue;
+    if (prev.role === "assistant") break;
+    if (prev.role === "toolResult" || prev.role === "tool") {
+      const info = infoByIdx.get(j);
+      if (info?.hasImage) return true;
+      const toolName = String(prev.toolName ?? prev.name ?? "");
+      if (toolName === "inspect_drawing") return true;
+      if (info?.text.startsWith(PRUNED_IMAGE_PREFIX)) return true;
+      const prevKey = String(prev.toolCallId ?? prev.tool_call_id ?? `idx:${j}`);
+      if (stubCache.get(prevKey)?.startsWith(PRUNED_IMAGE_PREFIX)) return true;
+    } else if (prev.role === "user") {
+      if (getMessageTextInfo(prev.content).hasImage) return true;
+    }
+  }
+  return false;
+}
+
 export function getMessageTextInfo(content: unknown): {
   text: string;
   hasImage: boolean;
@@ -240,6 +273,7 @@ export function pruneOldToolResults<T>(
   const imageWeightChars = opts.imageWeightChars ?? DEFAULT_PRUNE_IMAGE_WEIGHT_CHARS;
   const keepRecentThinking = opts.keepRecentThinking ?? DEFAULT_PRUNE_KEEP_RECENT_THINKING;
   const minThinkingChars = opts.minThinkingChars ?? DEFAULT_PRUNE_MIN_THINKING_CHARS;
+  const preserveVisionThinking = opts.preserveVisionThinking ?? DEFAULT_PRESERVE_VISION_THINKING;
   const thinkingPruningEnabled = Number.isFinite(keepRecentThinking) && keepRecentThinking >= 0;
 
   const recentImageAgeIdx =
@@ -301,6 +335,9 @@ export function pruneOldToolResults<T>(
   if (thinkingPruningEnabled) {
     for (const idx of assistantIndices) {
       if (recentThinkingIdx.has(idx)) continue;
+      if (preserveVisionThinking && followsImageMessage(messages, idx, infoByIdx, stubCache)) {
+        continue;
+      }
       const m = messages[idx] as Record<string, unknown>;
       if (!isThinkingPrunableApi(m.api)) continue;
       const content = m.content as unknown[];
