@@ -1,0 +1,23 @@
+{
+  "name": "local-pi-workbench",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "packages/*",
+    "apps/desktop"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "dev:daemon": "npm --workspace=@pi-workbench/daemon run dev",
+    "dev:ui": "npm --workspace=@pi-workbench/desktop run dev",
+    "tauri:dev": "npm --workspace=@pi-workbench/desktop run tauri:dev",
+    "tauri:build": "npm --workspace=@pi-workbench/desktop run tauri:build"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}
