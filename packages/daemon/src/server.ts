@@ -377,6 +377,7 @@ export class WorkbenchDaemonServer {
             todos: this.storage.loadTodos(sessionId),
             pendingApprovals: ctrl.getPendingApprovals(),
             projectInstructionSources: ctrl.getProjectInstructionSources(),
+            skills: ctrl.getDiscoveredSkills(),
             mcpStatuses,
           };
           return { id: req.id, result: payload };

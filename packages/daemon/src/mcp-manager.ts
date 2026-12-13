@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -35,9 +35,12 @@ function capMcpText(raw: string): string {
 }
 
 /**
- * Loads optional workspace-local MCP definitions from `.mcp.json` or `.pi/mcp.json`.
+ * Loads optional workspace-local MCP definitions from `.pi/mcp.json`, `.mcp.json`,
+ * and individual JSON descriptors in `.agents/servers/*.json`.
  */
 export function loadWorkspaceMcpConfigs(workspaceDir: string): McpServerConfig[] {
+  const byName = new Map<string, McpServerConfig>();
+
   for (const rel of [".pi/mcp.json", ".mcp.json"]) {
     const full = path.join(workspaceDir, rel);
     if (!existsSync(full)) continue;
@@ -56,11 +59,10 @@ export function loadWorkspaceMcpConfigs(workspaceDir: string): McpServerConfig[]
         >;
       };
       if (!parsed.mcpServers || typeof parsed.mcpServers !== "object") continue;
-      const out: McpServerConfig[] = [];
       for (const [name, entry] of Object.entries(parsed.mcpServers)) {
         if (!entry || typeof entry !== "object") continue;
         const transport = entry.url ? "http" : "stdio";
-        out.push({
+        byName.set(name, {
           id: `ws-${sanitizeToolId(name)}`,
           name,
           enabled: entry.disabled !== true,
@@ -72,12 +74,52 @@ export function loadWorkspaceMcpConfigs(workspaceDir: string): McpServerConfig[]
           headers: entry.headers,
         });
       }
-      return out;
+      break;
     } catch {
-      return [];
+      // Ignore malformed mcp.json
     }
   }
-  return [];
+
+  // Also load `.agents/servers/*.json` descriptors (e.g. blender.json)
+  const agentsServersDir = path.join(workspaceDir, ".agents", "servers");
+  if (existsSync(agentsServersDir)) {
+    try {
+      for (const file of readdirSync(agentsServersDir)) {
+        if (!file.toLowerCase().endsWith(".json")) continue;
+        const full = path.join(agentsServersDir, file);
+        const raw = JSON.parse(readFileSync(full, "utf8")) as {
+          id?: string;
+          label?: string;
+          transport?: string;
+          command?: string;
+          args?: string[];
+          env?: Record<string, string>;
+          url?: string | null;
+          headers?: Record<string, string>;
+          disabled?: boolean;
+        };
+        if (!raw || typeof raw !== "object") continue;
+        const name = (raw.id || path.basename(file, ".json")).trim();
+        if (!name || byName.has(name)) continue;
+        const transport = raw.transport === "http" || raw.url ? "http" : "stdio";
+        byName.set(name, {
+          id: `ws-agent-${sanitizeToolId(name)}`,
+          name,
+          enabled: raw.disabled !== true,
+          transport,
+          command: raw.command,
+          args: Array.isArray(raw.args) ? raw.args.map(String) : undefined,
+          env: raw.env,
+          url: typeof raw.url === "string" ? raw.url : undefined,
+          headers: raw.headers,
+        });
+      }
+    } catch {
+      // Ignore unreadable .agents/servers dir
+    }
+  }
+
+  return Array.from(byName.values());
 }
 
 /**

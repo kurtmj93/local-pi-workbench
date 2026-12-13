@@ -247,6 +247,13 @@ export type DaemonEvent =
       todos: TodoItem[];
     };
 
+export interface SkillSummary {
+  name: string;
+  description: string;
+  filePath: string;
+  source: "workspace" | "global";
+}
+
 export interface SessionDetailPayload {
   session: SessionRecord;
   messages: ChatMessage[];
@@ -257,5 +264,6 @@ export interface SessionDetailPayload {
   todos: TodoItem[];
   pendingApprovals: PendingApproval[];
   projectInstructionSources: string[];
+  skills: SkillSummary[];
   mcpStatuses: McpServerStatus[];
 }

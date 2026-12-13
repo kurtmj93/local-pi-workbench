@@ -1,5 +1,5 @@
-import { BookOpen, GitBranch, PanelRightOpen, Plug } from "lucide-react";
-import { useEffect } from "react";
+import { BookOpen, GitBranch, PanelRightOpen, Plug, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
 import { ChatPane } from "./components/ChatPane";
 import { Composer } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
@@ -19,11 +19,14 @@ export function App() {
     sessions,
     activeSessionId,
     projectInstructionSources,
+    skills,
     mcpStatuses,
     dockOpen,
     setDockOpen,
     setSettingsOpen,
   } = useWorkbenchStore();
+
+  const [skillsOpen, setSkillsOpen] = useState(false);
 
   useEffect(() => {
     void init();
@@ -64,6 +67,47 @@ export function App() {
                   <BookOpen className="h-3 w-3 text-emerald-400" />
                   AGENTS.md
                 </span>
+              )}
+              {skills.length > 0 && (
+                <div className="relative hidden shrink-0 md:block">
+                  <button
+                    type="button"
+                    onClick={() => setSkillsOpen((v) => !v)}
+                    className="flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] text-emerald-300 hover:bg-emerald-500/20"
+                    title="Progressive-disclosure Agent Skills discovered for this workspace"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Skills ({skills.length})
+                  </button>
+                  {skillsOpen && (
+                    <div className="absolute left-0 top-7 z-50 w-80 rounded-xl border border-zinc-700 bg-zinc-900 p-2.5 shadow-2xl">
+                      <div className="mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400">
+                        Discovered Agent Skills
+                      </div>
+                      <div className="max-h-60 space-y-1.5 overflow-y-auto">
+                        {skills.map((sk) => (
+                          <div
+                            key={sk.name}
+                            className="rounded-lg border border-zinc-800 bg-zinc-950 p-2 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-emerald-300">{sk.name}</span>
+                              <span className="rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[9px] text-zinc-400">
+                                {sk.source}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] leading-snug text-zinc-300">
+                              {sk.description}
+                            </div>
+                            <div className="mt-1 truncate font-mono text-[9px] text-zinc-500" title={sk.filePath}>
+                              {sk.filePath}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
               {activeMcpTools > 0 && (
                 <button

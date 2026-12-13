@@ -33,6 +33,7 @@ import { VerifierRegistry } from "@pi-workbench/verifiers";
 import type { McpManager } from "./mcp-manager.js";
 import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
+import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
 import type { WorkbenchStorage } from "./storage.js";
 import { createWorkbenchTools, createWorkspaceExec } from "./tools.js";
 
@@ -107,8 +108,9 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
     "When done, summarize what you changed, created, and verified with exact file paths.",
   ].join("\n");
   const loaded = loadProjectInstructions(workspaceDir, globalDataDir);
+  const skills = discoverSkills(workspaceDir, globalDataDir);
   return {
-    prompt: base + loaded.text,
+    prompt: base + loaded.text + formatSkillsPromptSection(skills),
     instructionSources: loaded.sources,
   };
 }
@@ -302,6 +304,11 @@ export class SessionController {
   getProjectInstructionSources(): string[] {
     const { workspaceDir } = this.getSessionAndWorkspace();
     return loadProjectInstructions(workspaceDir, this.storage.dataDir).sources;
+  }
+
+  getDiscoveredSkills() {
+    const { workspaceDir } = this.getSessionAndWorkspace();
+    return discoverSkills(workspaceDir, this.storage.dataDir);
   }
 
   private getSessionAndWorkspace(): {

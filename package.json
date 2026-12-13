@@ -8,7 +8,7 @@
     "apps/desktop"
   ],
   "scripts": {
-    "build": "npm run build --workspaces --if-present",
+    "build": "npm -w @pi-workbench/shared run build && npm -w @pi-workbench/context-pruner run build && npm -w @pi-workbench/verification-engine run build && npm -w @pi-workbench/verifiers run build && npm -w @pi-workbench/daemon run build && npm -w @pi-workbench/desktop run build",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "dev:daemon": "npm --workspace=@pi-workbench/daemon run dev",

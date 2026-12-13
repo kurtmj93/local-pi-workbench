@@ -16,6 +16,7 @@ import type {
   SessionDetailPayload,
   SessionRecord,
   SessionSearchHit,
+  SkillSummary,
   ThinkingLevel,
   TodoItem,
   VerificationConfig,
@@ -51,6 +52,7 @@ interface WorkbenchStore {
   detectedBlenderPath: string | null;
   mcpStatuses: McpServerStatus[];
   projectInstructionSources: string[];
+  skills: SkillSummary[];
 
   workspaces: WorkspaceRecord[];
   sessions: SessionRecord[];
@@ -123,6 +125,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   detectedBlenderPath: null,
   mcpStatuses: [],
   projectInstructionSources: [],
+  skills: [],
 
   workspaces: [],
   sessions: [],
@@ -297,6 +300,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       todos: detail.todos,
       pendingApprovals: detail.pendingApprovals,
       projectInstructionSources: detail.projectInstructionSources ?? [],
+      skills: detail.skills ?? [],
       mcpStatuses: detail.mcpStatuses ?? get().mcpStatuses,
       sessions: get().sessions.map((s) => (s.id === detail.session.id ? detail.session : s)),
     });

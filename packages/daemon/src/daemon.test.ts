@@ -8,6 +8,7 @@ import { parseTransientRetryDelayMs } from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { WorkbenchDaemonServer } from "./server.js";
+import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
 import { applyLineRangeEdit, capBashOutput, checkWrittenSyntax, createWorkbenchTools } from "./tools.js";
 import { createSessionWorktree, removeSessionWorktree } from "./worktrees.js";
 
@@ -120,7 +121,7 @@ test("loadProjectInstructions loads global and workspace AGENTS.md with CLAUDE.m
   }
 });
 
-test("loadWorkspaceMcpConfigs parses .pi/mcp.json stdio and http servers", () => {
+test("loadWorkspaceMcpConfigs parses .pi/mcp.json and .agents/servers/*.json", () => {
   const wsDir = mkdtempSync(path.join(tmpdir(), "piwb-mcp-"));
   try {
     mkdirSync(path.join(wsDir, ".pi"), { recursive: true });
@@ -134,11 +135,71 @@ test("loadWorkspaceMcpConfigs parses .pi/mcp.json stdio and http servers", () =>
       }),
       "utf8",
     );
+    mkdirSync(path.join(wsDir, ".agents", "servers"), { recursive: true });
+    writeFileSync(
+      path.join(wsDir, ".agents", "servers", "blender.json"),
+      JSON.stringify({
+        command: "python",
+        args: ["scripts/blender_mcp.py"],
+      }),
+      "utf8",
+    );
     const cfgs = loadWorkspaceMcpConfigs(wsDir);
-    assert.equal(cfgs.length, 2);
+    assert.equal(cfgs.length, 3);
     assert.equal(cfgs[0].transport, "stdio");
     assert.equal(cfgs[1].transport, "http");
+    const blender = cfgs.find((c) => c.name === "blender");
+    assert.ok(blender);
+    assert.equal(blender.transport, "stdio");
+    assert.equal(blender.command, "python");
+    assert.deepEqual(blender.args, ["scripts/blender_mcp.py"]);
   } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+  }
+});
+
+test("discoverSkills scans .agents/skills and .pi/skills with workspace override and progressive-disclosure formatting", () => {
+  const globalDir = mkdtempSync(path.join(tmpdir(), "piwb-sk-global-"));
+  const wsDir = mkdtempSync(path.join(tmpdir(), "piwb-sk-ws-"));
+  try {
+    mkdirSync(path.join(globalDir, "skills", "shared-skill"), { recursive: true });
+    writeFileSync(
+      path.join(globalDir, "skills", "shared-skill", "SKILL.md"),
+      "---\nname: shared-skill\ndescription: Global version\n---\n# Global\n",
+      "utf8",
+    );
+    mkdirSync(path.join(wsDir, ".agents", "skills", "bionic-blender-pipeline"), { recursive: true });
+    writeFileSync(
+      path.join(wsDir, ".agents", "skills", "bionic-blender-pipeline", "SKILL.md"),
+      "---\nname: bionic-blender-pipeline\ndescription: >\n  Multi-line Blender 4.5 asset\n  pipeline instructions.\n---\n# Pipeline\n",
+      "utf8",
+    );
+    mkdirSync(path.join(wsDir, ".pi", "skills", "shared-skill"), { recursive: true });
+    writeFileSync(
+      path.join(wsDir, ".pi", "skills", "shared-skill", "SKILL.md"),
+      "---\nname: shared-skill\ndescription: Workspace override wins\n---\n# WS\n",
+      "utf8",
+    );
+
+    const skills = discoverSkills(wsDir, globalDir);
+    const blenderSkill = skills.find((s) => s.name === "bionic-blender-pipeline");
+    assert.ok(blenderSkill);
+    assert.equal(blenderSkill.source, "workspace");
+    assert.equal(blenderSkill.description, "Multi-line Blender 4.5 asset pipeline instructions.");
+    assert.ok(blenderSkill.filePath.endsWith(path.join(".agents", "skills", "bionic-blender-pipeline", "SKILL.md")));
+
+    const shared = skills.find((s) => s.name === "shared-skill");
+    assert.ok(shared);
+    assert.equal(shared.source, "workspace");
+    assert.equal(shared.description, "Workspace override wins");
+
+    const prompt = formatSkillsPromptSection([blenderSkill]);
+    assert.match(prompt, /Available Agent Skills/);
+    assert.match(prompt, /bionic-blender-pipeline/);
+    assert.match(prompt, /SKILL\.md/);
+    assert.equal(formatSkillsPromptSection([]), "");
+  } finally {
+    rmSync(globalDir, { recursive: true, force: true });
     rmSync(wsDir, { recursive: true, force: true });
   }
 });
