@@ -1,6 +1,7 @@
 import type { SemanticReviewMode, VerificationConfig } from "@pi-workbench/shared";
 import { CheckCircle2, Play, RotateCcw, ShieldCheck, XCircle, Loader2 } from "lucide-react";
 import { useWorkbenchStore } from "../store/workbench-store";
+import { NumericInput } from "./NumericInput";
 
 export function VerificationStrip() {
   const {
@@ -119,15 +120,12 @@ export function VerificationStrip() {
             <span>Auto-Repair</span>
           </label>
           {vc.autoRepair && (
-            <input
-              type="number"
+            <NumericInput
               min={1}
               max={6}
               disabled={!vc.deterministicAudit}
               value={vc.maxRepairRounds}
-              onChange={(e) =>
-                patchVc({ maxRepairRounds: Math.max(1, Math.min(6, Number(e.target.value) || 1)) })
-              }
+              onCommit={(maxRepairRounds) => patchVc({ maxRepairRounds })}
               className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-[11px] text-zinc-200"
               title="Max repair rounds"
             />

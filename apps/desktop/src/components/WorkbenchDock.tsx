@@ -13,6 +13,7 @@ import {
 import { useState } from "react";
 import { useWorkbenchStore, type DockTab } from "../store/workbench-store";
 import { GlbViewport } from "./GlbViewport";
+import { NumericInput } from "./NumericInput";
 
 export function WorkbenchDock() {
   const {
@@ -376,17 +377,13 @@ export function WorkbenchDock() {
                 <div>
                   <label className="flex items-center justify-between">
                     <span className="text-zinc-300">Batch Flush Threshold (chars)</span>
-                    <input
-                      type="number"
-                      step={5000}
+                    <NumericInput
                       min={5000}
+                      max={500000}
                       value={session.contextConfig.batchChars}
-                      onChange={(e) =>
+                      onCommit={(batchChars) =>
                         void updateSession({
-                          contextConfig: {
-                            preset: "custom",
-                            batchChars: Math.max(5000, Number(e.target.value) || 40000),
-                          },
+                          contextConfig: { preset: "custom", batchChars },
                         })
                       }
                       className="w-24 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-right font-mono text-zinc-200"
@@ -400,17 +397,13 @@ export function WorkbenchDock() {
                 <div>
                   <label className="flex items-center justify-between">
                     <span className="text-zinc-300">Auto-Compact Trigger (% of safe window)</span>
-                    <input
-                      type="number"
+                    <NumericInput
                       min={50}
                       max={98}
                       value={Math.round((session.contextConfig.autoCompactRatio || 0.9) * 100)}
-                      onChange={(e) =>
+                      onCommit={(pct) =>
                         void updateSession({
-                          contextConfig: {
-                            preset: "custom",
-                            autoCompactRatio: Math.max(50, Math.min(98, Number(e.target.value) || 90)) / 100,
-                          },
+                          contextConfig: { preset: "custom", autoCompactRatio: pct / 100 },
                         })
                       }
                       className="w-20 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-right font-mono text-zinc-200"
@@ -423,17 +416,13 @@ export function WorkbenchDock() {
 
                 <label className="flex items-center justify-between">
                   <span className="text-zinc-300">Keep Recent Tool Outputs</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={1}
                     max={30}
                     value={session.contextConfig.keepRecent}
-                    onChange={(e) =>
+                    onCommit={(keepRecent) =>
                       void updateSession({
-                        contextConfig: {
-                          preset: "custom",
-                          keepRecent: Math.max(1, Number(e.target.value) || 6),
-                        },
+                        contextConfig: { preset: "custom", keepRecent },
                       })
                     }
                     className="w-20 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-right font-mono text-zinc-200"
@@ -443,32 +432,24 @@ export function WorkbenchDock() {
                 <label className="flex items-center justify-between">
                   <span className="text-zinc-300">Keep Recent Images / Max Age Tools</span>
                   <div className="flex gap-1">
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={20}
                       value={session.contextConfig.keepRecentImages}
-                      onChange={(e) =>
+                      onCommit={(keepRecentImages) =>
                         void updateSession({
-                          contextConfig: {
-                            preset: "custom",
-                            keepRecentImages: Math.max(0, Number(e.target.value) || 0),
-                          },
+                          contextConfig: { preset: "custom", keepRecentImages },
                         })
                       }
                       className="w-14 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-right font-mono text-zinc-200"
                     />
-                    <input
-                      type="number"
+                    <NumericInput
                       min={0}
                       max={100}
                       value={session.contextConfig.imageMaxAgeTools}
-                      onChange={(e) =>
+                      onCommit={(imageMaxAgeTools) =>
                         void updateSession({
-                          contextConfig: {
-                            preset: "custom",
-                            imageMaxAgeTools: Math.max(0, Number(e.target.value) || 0),
-                          },
+                          contextConfig: { preset: "custom", imageMaxAgeTools },
                         })
                       }
                       className="w-14 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-0.5 text-right font-mono text-zinc-200"
@@ -478,17 +459,13 @@ export function WorkbenchDock() {
 
                 <label className="flex items-center justify-between">
                   <span className="text-zinc-300">Keep Recent Unsigned &lt;thinking&gt; (-1 off)</span>
-                  <input
-                    type="number"
+                  <NumericInput
                     min={-1}
                     max={60}
                     value={session.contextConfig.keepRecentThinking}
-                    onChange={(e) =>
+                    onCommit={(keepRecentThinking) =>
                       void updateSession({
-                        contextConfig: {
-                          preset: "custom",
-                          keepRecentThinking: Number(e.target.value),
-                        },
+                        contextConfig: { preset: "custom", keepRecentThinking },
                       })
                     }
                     className="w-20 rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-right font-mono text-zinc-200"

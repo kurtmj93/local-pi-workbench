@@ -9,6 +9,7 @@ import type {
 import { Plug, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useWorkbenchStore } from "../store/workbench-store";
+import { NumericInput } from "./NumericInput";
 
 type SettingsTab = "profiles" | "mcp";
 
@@ -100,7 +101,12 @@ export function SettingsModal() {
       setDiscovered(list);
       if (list.length === 0) setDiscoverErr("Endpoint returned 0 models.");
     } catch (err) {
-      setDiscoverErr(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      setDiscoverErr(
+        msg.includes("Unknown method")
+          ? `${msg} — the background Node daemon is from an older build; restart the app (npm run tauri:dev).`
+          : msg,
+      );
     } finally {
       setDiscovering(false);
     }
@@ -362,14 +368,12 @@ export function SettingsModal() {
                     </label>
                     <label className="block">
                       <span className="text-zinc-400">Context Window (tokens)</span>
-                      <input
-                        type="number"
+                      <NumericInput
+                        min={1024}
+                        max={2_000_000}
                         value={selected.contextWindow}
-                        onChange={(e) =>
-                          updateProfile({
-                            contextWindow: Math.max(4096, Number(e.target.value) || 131072),
-                          })
-                        }
+                        onCommit={(contextWindow) => updateProfile({ contextWindow })}
+                        placeholder="e.g. 131072 or 160000"
                         className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
                       />
                     </label>
