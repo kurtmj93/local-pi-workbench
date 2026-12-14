@@ -119,6 +119,25 @@ interface WorkbenchStore {
 
 let eventsBound = false;
 
+// Frame-coalesced streaming delta buffer so fast local models (100+ tok/s)
+// never trigger more than 1 React state update per animation frame.
+let pendingDeltaRaf: number | null = null;
+let pendingDeltaSessionId: string | null = null;
+let pendingDeltaMsgId: string | null = null;
+let pendingTextDelta = "";
+let pendingThinkingDelta = "";
+
+function clearPendingDeltas() {
+  if (pendingDeltaRaf !== null) {
+    cancelAnimationFrame(pendingDeltaRaf);
+    pendingDeltaRaf = null;
+  }
+  pendingDeltaSessionId = null;
+  pendingDeltaMsgId = null;
+  pendingTextDelta = "";
+  pendingThinkingDelta = "";
+}
+
 export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   connected: false,
   loading: true,
@@ -291,6 +310,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   },
 
   async selectSession(sessionId) {
+    clearPendingDeltas();
     const detail = await daemonClient.call<SessionDetailPayload>("sessions.get", { sessionId });
     set({
       activeSessionId: detail.session.id,
@@ -479,6 +499,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         ),
       });
       if (ev.sessionId === activeId) {
+        if (!ev.isRunning) clearPendingDeltas();
         set({
           isRunning: ev.isRunning,
           statusText: ev.statusText ?? null,
@@ -507,33 +528,76 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
 
     switch (ev.type) {
       case "chat.delta": {
-        const cur = get().streaming;
-        if (!cur || cur.messageId !== ev.messageId) {
+        if (pendingDeltaMsgId && pendingDeltaMsgId !== ev.messageId) {
+          // Flush previous message's buffered deltas before starting a new messageId
+          const prevId = pendingDeltaMsgId;
+          const prevText = pendingTextDelta;
+          const prevThink = pendingThinkingDelta;
+          clearPendingDeltas();
+          const cur = get().streaming;
           set({
-            streaming: {
-              messageId: ev.messageId,
-              text: ev.deltaKind === "text" ? ev.delta : "",
-              thinking: ev.deltaKind === "thinking" ? ev.delta : "",
-            },
+            streaming:
+              !cur || cur.messageId !== prevId
+                ? { messageId: prevId, text: prevText, thinking: prevThink }
+                : {
+                    ...cur,
+                    text: cur.text + prevText,
+                    thinking: cur.thinking + prevThink,
+                  },
           });
-        } else {
-          set({
-            streaming: {
-              ...cur,
-              text: ev.deltaKind === "text" ? cur.text + ev.delta : cur.text,
-              thinking: ev.deltaKind === "thinking" ? cur.thinking + ev.delta : cur.thinking,
-            },
+        }
+        pendingDeltaSessionId = ev.sessionId;
+        pendingDeltaMsgId = ev.messageId;
+        if (ev.deltaKind === "text") pendingTextDelta += ev.delta;
+        else pendingThinkingDelta += ev.delta;
+
+        if (pendingDeltaRaf === null) {
+          pendingDeltaRaf = requestAnimationFrame(() => {
+            pendingDeltaRaf = null;
+            if (pendingDeltaSessionId !== get().activeSessionId || !pendingDeltaMsgId) {
+              clearPendingDeltas();
+              return;
+            }
+            const msgId = pendingDeltaMsgId;
+            const addText = pendingTextDelta;
+            const addThink = pendingThinkingDelta;
+            pendingTextDelta = "";
+            pendingThinkingDelta = "";
+            if (!addText && !addThink) return;
+            const cur = get().streaming;
+            if (!cur || cur.messageId !== msgId) {
+              set({
+                streaming: {
+                  messageId: msgId,
+                  text: addText,
+                  thinking: addThink,
+                },
+              });
+            } else {
+              set({
+                streaming: {
+                  ...cur,
+                  text: addText ? cur.text + addText : cur.text,
+                  thinking: addThink ? cur.thinking + addThink : cur.thinking,
+                },
+              });
+            }
           });
         }
         break;
       }
       case "chat.message": {
+        if (pendingDeltaMsgId === ev.message.id || ev.message.role === "assistant") {
+          clearPendingDeltas();
+        }
         const msgs = get().messages;
         const already = msgs.some((m) => m.id === ev.message.id);
         set({
           messages: already ? msgs : [...msgs, ev.message],
           streaming:
-            get().streaming?.messageId === ev.message.id ? null : get().streaming,
+            get().streaming?.messageId === ev.message.id || ev.message.role === "assistant"
+              ? null
+              : get().streaming,
         });
         break;
       }

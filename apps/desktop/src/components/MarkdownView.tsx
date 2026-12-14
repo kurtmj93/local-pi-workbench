@@ -1,6 +1,6 @@
 import { Check, Copy } from "lucide-react";
 import mermaid from "mermaid";
-import { isValidElement, useEffect, useId, useState, type ReactNode } from "react";
+import { isValidElement, memo, useEffect, useId, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
@@ -137,12 +137,18 @@ function CodeBlockFrame({
   );
 }
 
-export function MarkdownView({ content }: { content: string }) {
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS: [typeof rehypeKatex, [typeof rehypeHighlight, { detect: boolean; ignoreMissing: boolean }]] = [
+  rehypeKatex,
+  [rehypeHighlight, { detect: false, ignoreMissing: true }],
+];
+
+export const MarkdownView = memo(function MarkdownView({ content }: { content: string }) {
   return (
     <div className="md-body break-words">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex, [rehypeHighlight, { detect: false, ignoreMissing: true }]]}
+        remarkPlugins={REMARK_PLUGINS}
+        rehypePlugins={REHYPE_PLUGINS}
         components={{
           pre({ children }) {
             const child = isValidElement<{ className?: string; children?: ReactNode }>(children)
@@ -171,4 +177,4 @@ export function MarkdownView({ content }: { content: string }) {
       </ReactMarkdown>
     </div>
   );
-}
+});

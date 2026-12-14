@@ -811,30 +811,59 @@ export class SessionController {
     let producedTokens = false;
     let lastErrorMessage = "";
 
+    // Coalesce high-frequency token deltas (e.g. 100+ tok/s local GPUs) into <=50Hz WS frames
+    let pendingDeltaKind: "text" | "thinking" | null = null;
+    let pendingDeltaMsgId = "";
+    let pendingDeltaBuf = "";
+    let deltaFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushDelta = () => {
+      if (deltaFlushTimer) {
+        clearTimeout(deltaFlushTimer);
+        deltaFlushTimer = null;
+      }
+      if (!pendingDeltaBuf || !pendingDeltaKind) return;
+      const delta = pendingDeltaBuf;
+      const deltaKind = pendingDeltaKind;
+      const messageId = pendingDeltaMsgId;
+      pendingDeltaBuf = "";
+      pendingDeltaKind = null;
+      this.emit({
+        type: "chat.delta",
+        sessionId: this.sessionId,
+        messageId,
+        deltaKind,
+        delta,
+      });
+    };
+
+    const queueDelta = (kind: "text" | "thinking", msgId: string, chunk: string) => {
+      if (!chunk) return;
+      if (pendingDeltaKind && (pendingDeltaKind !== kind || pendingDeltaMsgId !== msgId)) {
+        flushDelta();
+      }
+      pendingDeltaKind = kind;
+      pendingDeltaMsgId = msgId;
+      pendingDeltaBuf += chunk;
+      if (!deltaFlushTimer) {
+        deltaFlushTimer = setTimeout(flushDelta, 20);
+      }
+    };
+
     const unsubscribe = agent.subscribe((event: AgentEvent) => {
       if (event.type === "message_start" && event.message.role === "assistant") {
+        flushDelta();
         currentMsgId = randomUUID();
         lastErrorMessage = "";
       } else if (event.type === "message_update" && event.message.role === "assistant") {
         const ae = event.assistantMessageEvent;
         if (ae.type === "text_delta") {
-          this.emit({
-            type: "chat.delta",
-            sessionId: this.sessionId,
-            messageId: currentMsgId,
-            deltaKind: "text",
-            delta: ae.delta,
-          });
+          queueDelta("text", currentMsgId, ae.delta);
         } else if (ae.type === "thinking_delta") {
-          this.emit({
-            type: "chat.delta",
-            sessionId: this.sessionId,
-            messageId: currentMsgId,
-            deltaKind: "thinking",
-            delta: ae.delta,
-          });
+          queueDelta("thinking", currentMsgId, ae.delta);
         }
       } else if (event.type === "message_end") {
+        flushDelta();
         const msg = event.message;
         if (msg.role === "assistant") {
           const u = msg.usage;
@@ -913,6 +942,7 @@ export class SessionController {
           this.emit({ type: "chat.message", sessionId: this.sessionId, message: chatMsg });
         }
       } else if (event.type === "tool_execution_start") {
+        flushDelta();
         this.emit({
           type: "chat.tool_start",
           sessionId: this.sessionId,
@@ -958,6 +988,7 @@ export class SessionController {
         await agent.waitForIdle();
       }
     } finally {
+      flushDelta();
       unsubscribe();
     }
 
