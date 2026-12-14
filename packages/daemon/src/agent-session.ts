@@ -111,6 +111,7 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
     "Inspect files before editing, make focused verified changes, and use `edit` or `edit_lines` instead of rewriting large files.",
     "Use `todo_write` on multi-step tasks so progress survives long runs and compactions.",
     "Use `check_contract` to lock in file-backed quantitative invariants, unit-checked formulas, ID-set parity, or schema/field checks on saved .json/.csv/.xlsx outputs — registered checks replay automatically after later edits.",
+    "To keep KV cache warm, older tool outputs and older `<thinking>` blocks are pruned in batches; whenever you finish researching or finalize a design/contract, record load-bearing specs, constraints, and cross-file decisions concisely in your visible message, `todo_write`, `facts.md`, or `check_contract` rather than leaving them solely inside `<thinking>`.",
     "Use `inspect_subagent` when you need to read/search multiple large files or logs without crowding your main KV-cached context.",
     "Keep shell commands concise and inspect errors directly before retrying.",
     "When done, summarize what you changed, created, and verified with exact file paths.",
