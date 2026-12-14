@@ -139,10 +139,21 @@ test("registerReplayChecks evaluates unit-checked math, sweeps, IDs, and field e
         op: "<=",
         rhs: "budget",
       },
+      {
+        id: "numeric-rhs-literal",
+        source: "manifest parity",
+        inputs: {
+          h: { file: "audit_out.json", path: ["metrics", "height_cm"] },
+        },
+        lhs: "h",
+        op: "==",
+        rhs: 240,
+      },
     ]);
 
     const res = registerReplayChecks({ workspaceDir: dir, existing: [], rawJson: validPayload });
-    assert.equal(res.registry.length, 5);
+    assert.equal(res.registry.length, 6);
+    assert.equal(res.outcomes.find((o) => o.id === "numeric-rhs-literal")?.status, "PASS");
     assert.equal(res.outcomes.find((o) => o.id === "power-budget")?.status, "SENSITIVE"); // 935 W <= 1000 W (PASS), fails 900 W
     assert.equal(res.outcomes.find((o) => o.id === "stress-units")?.status, "PASS");
     assert.equal(res.outcomes.find((o) => o.id === "part-ids")?.status, "PASS");

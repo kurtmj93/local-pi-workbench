@@ -1034,8 +1034,15 @@ export function evaluateReplayCheck(
   }
 
   // 3. Governing unit-checked calculation + optional scalar sweep
-  if (typeof check.lhs !== "string" || typeof check.rhs !== "string") {
-    throw new Error("calculation check requires lhs, op, and rhs");
+  const normalizeExprSide = (side: unknown): string | null => {
+    if (typeof side === "string" && side.trim().length > 0) return side;
+    if (typeof side === "number" && Number.isFinite(side)) return String(side);
+    return null;
+  };
+  const lhsExpr = normalizeExprSide(check.lhs);
+  const rhsExpr = normalizeExprSide(check.rhs);
+  if (lhsExpr === null || rhsExpr === null) {
+    throw new Error("calculation check requires lhs and rhs (expression strings or finite numbers) and op");
   }
   const op = check.op;
   if (op !== "<=" && op !== ">=" && op !== "==") {
@@ -1061,8 +1068,8 @@ export function evaluateReplayCheck(
   }
   const rowCount = vecSizes.size === 1 ? Array.from(vecSizes)[0] : 1;
 
-  const leftTree = parseArithmeticExpr(check.lhs);
-  const rightTree = parseArithmeticExpr(check.rhs);
+  const leftTree = parseArithmeticExpr(lhsExpr);
+  const rightTree = parseArithmeticExpr(rhsExpr);
 
   const sweep = check.sweep ?? {};
   const sweepKeys = Object.keys(sweep);

@@ -184,9 +184,9 @@ export interface ReplayCheckSpec {
   field?: string;
   type?: "number" | "integer" | "string" | "boolean" | "object" | "array";
   enum?: unknown[];
-  lhs?: string;
+  lhs?: string | number;
   op?: "<=" | ">=" | "==";
-  rhs?: string;
+  rhs?: string | number;
   tolerance?: number;
   sweep?: Record<string, number[]>;
 }
