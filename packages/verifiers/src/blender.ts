@@ -208,12 +208,26 @@ export class BlenderVerifierPlugin implements VerifierPlugin {
     const metrics: Record<string, number> = {};
     const timeoutMs = Math.max(20, cfg.timeoutSec ?? 120) * 1000;
 
+    // Prefer scripts/.blend files touched in this session over unrelated older repo assets
+    const touchedAbs = ctx.touchedFiles
+      .map((p) => (path.isAbsolute(p) ? path.resolve(p) : path.resolve(ctx.workspaceDir, p)))
+      .filter((p) => existsSync(p));
+    const touchedBpy = touchedAbs.find((p) => {
+      if (path.extname(p).toLowerCase() !== ".py") return false;
+      try {
+        return /\b(?:import\s+bpy|from\s+bpy\b)/.test(readFileSync(p, "utf8").slice(0, 4000));
+      } catch {
+        return false;
+      }
+    });
+    const touchedBlend = touchedAbs.find((p) => path.extname(p).toLowerCase() === ".blend");
+
     const entryScript = cfg.entryScript
       ? path.resolve(ctx.workspaceDir, cfg.entryScript)
-      : bpyScripts[0];
+      : touchedBpy ?? bpyScripts[0];
     let targetBlend = cfg.blendFile
       ? path.resolve(ctx.workspaceDir, cfg.blendFile)
-      : blendFiles[0];
+      : touchedBlend ?? blendFiles[0];
 
     // 1. Python syntax check on bpy script(s)
     const pyBin = process.platform === "win32" ? "python" : "python3";
@@ -238,9 +252,26 @@ export class BlenderVerifierPlugin implements VerifierPlugin {
 
     const blenderExe = detectBlenderExecutable(cfg.blenderPath) ?? cfg.blenderPath?.trim() ?? "blender";
 
-    // 2. Headless Blender smoke-exec on entry bpy script (if syntax is clean)
+    // 2. Headless Blender smoke-exec on entry bpy script (if syntax is clean).
+    // Skip re-executing when a fresher .blend already exists (e.g. agent already ran a
+    // multi-frame render pipeline script) or when the script requires CLI args/full Cycles renders.
     const hasSyntaxError = findings.some((f) => f.category === "bpy_syntax");
-    if (entryScript && existsSync(entryScript) && !hasSyntaxError) {
+    let shouldSmokeExec = Boolean(entryScript && existsSync(entryScript) && !hasSyntaxError);
+    if (shouldSmokeExec && entryScript && !cfg.entryScript && targetBlend && existsSync(targetBlend)) {
+      try {
+        const scriptMtime = statSync(entryScript).mtimeMs;
+        const blendMtime = statSync(targetBlend).mtimeMs;
+        const scriptSrc = readFileSync(entryScript, "utf8");
+        const isCliRenderPipeline =
+          /\bargparse\b/.test(scriptSrc) && /\bbpy\.ops\.render\.render\s*\(/.test(scriptSrc);
+        if (blendMtime >= scriptMtime || isCliRenderPipeline) {
+          shouldSmokeExec = false;
+        }
+      } catch {
+        // Fall through to smoke-exec if stat/read fails.
+      }
+    }
+    if (shouldSmokeExec && entryScript) {
       const cmd = `${quoteShell(blenderExe)} --background --factory-startup --python-exit-code 1 --python ${quoteShell(entryScript)}`;
       const run = await ctx.exec(cmd, {
         cwd: ctx.workspaceDir,

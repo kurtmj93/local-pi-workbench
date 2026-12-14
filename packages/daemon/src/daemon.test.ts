@@ -9,7 +9,13 @@ import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { WorkbenchDaemonServer } from "./server.js";
 import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
-import { applyLineRangeEdit, capBashOutput, checkWrittenSyntax, createWorkbenchTools } from "./tools.js";
+import {
+  applyLineRangeEdit,
+  capBashOutput,
+  checkWrittenSyntax,
+  createWorkbenchTools,
+  createWorkspaceExec,
+} from "./tools.js";
 import { createSessionWorktree, removeSessionWorktree } from "./worktrees.js";
 
 test("applyLineRangeEdit replaces and inserts lines cleanly", () => {
@@ -38,6 +44,17 @@ test("checkWrittenSyntax catches invalid JSON and Python syntax", async () => {
     writeFileSync(badPy, "def broken(:\n  pass\n", "utf8");
     const pyErr = await checkWrittenSyntax(badPy, "def broken(:\n  pass\n");
     assert.ok(pyErr);
+
+    // Regression test: createWorkspaceExec must preserve double-quoted paths on Windows
+    // (previously `spawn("cmd.exe", ["/d", "/s", "/c", cmd])` without `shell: true` mangled quotes).
+    const spacedDir = path.join(dir, "dir with spaces");
+    mkdirSync(spacedDir, { recursive: true });
+    const okPy = path.join(spacedDir, "ok_script.py");
+    writeFileSync(okPy, "x = 1 + 2\n", "utf8");
+    const exec = createWorkspaceExec(dir);
+    const pyBin = process.platform === "win32" ? "python" : "python3";
+    const pyRes = await exec(`${pyBin} -m py_compile "${okPy}"`, { timeoutMs: 15_000 });
+    assert.equal(pyRes.exitCode, 0, `py_compile failed: ${pyRes.output}`);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

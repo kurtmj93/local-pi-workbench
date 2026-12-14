@@ -129,17 +129,22 @@ export function createWorkspaceExec(defaultCwd: string): ExecFn {
         return;
       }
       const isWin = process.platform === "win32";
-      const child = spawn(
-        isWin ? "cmd.exe" : "bash",
-        isWin ? ["/d", "/s", "/c", command] : ["-c", command],
-        {
-          cwd,
-          env: process.env,
-          stdio: ["ignore", "pipe", "pipe"],
-          detached: !isWin,
-          windowsHide: true,
-        },
-      );
+      // On Windows, `shell: true` uses `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`
+      // so quoted paths like `python -m py_compile "C:\path\file.py"` are NOT double-escaped.
+      const child = isWin
+        ? spawn(command, {
+            cwd,
+            env: process.env,
+            shell: true,
+            stdio: ["ignore", "pipe", "pipe"],
+            windowsHide: true,
+          })
+        : spawn("bash", ["-c", command], {
+            cwd,
+            env: process.env,
+            stdio: ["ignore", "pipe", "pipe"],
+            detached: true,
+          });
 
       let out = "";
       let settled = false;
