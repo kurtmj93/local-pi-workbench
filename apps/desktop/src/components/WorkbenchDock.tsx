@@ -1,3 +1,4 @@
+import type { ContextPruningPresetId } from "@pi-workbench/shared";
 import {
   Activity,
   AlertCircle,
@@ -342,8 +343,36 @@ export function WorkbenchDock() {
         {dockTab === "context" && session && (
           <div className="space-y-4">
             <div className="rounded-xl border border-zinc-800 bg-zinc-950 p-3">
-              <div className="mb-2 font-semibold text-zinc-200">
-                KV-Cache Pruning Parameters ({session.contextConfig.preset})
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-zinc-200">
+                  KV-Cache Pruning Parameters ({session.contextConfig.preset})
+                </span>
+              </div>
+              <div className="mb-3 grid grid-cols-4 gap-1">
+                {(
+                  [
+                    ["local-tight", "Local Tight", "40K · 12 thk"],
+                    ["local-large", "Local Large", "60K · 16 thk"],
+                    ["cloud", "Cloud", "100K · 12 thk"],
+                    ["off", "Off", "No prune"],
+                  ] as ReadonlyArray<[ContextPruningPresetId, string, string]>
+                ).map(([id, title, sub]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() =>
+                      void updateSession({ contextConfig: { preset: id } })
+                    }
+                    className={`flex flex-col items-center rounded border px-1 py-1 transition ${
+                      session.contextConfig.preset === id
+                        ? "border-emerald-500 bg-emerald-500/20 text-emerald-200"
+                        : "border-zinc-700 bg-zinc-900 text-zinc-400 hover:text-zinc-200"
+                    }`}
+                  >
+                    <span className="text-[10px] font-medium leading-tight">{title}</span>
+                    <span className="font-mono text-[9px] opacity-80">{sub}</span>
+                  </button>
+                ))}
               </div>
               <div className="space-y-2.5">
                 <label className="flex items-center justify-between">

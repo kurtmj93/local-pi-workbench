@@ -16,6 +16,7 @@ import type {
   RpcRequest,
   RpcResponse,
   SessionDetailPayload,
+  SessionRecord,
   ThinkingLevel,
   VerificationConfig,
 } from "@pi-workbench/shared";
@@ -251,10 +252,43 @@ export class WorkbenchDaemonServer {
 
         case "settings.save": {
           const saved = this.storage.saveSettings(p.settings as AppSettings);
+          // Sync existing non-custom sessions whose profile defaultContextPreset changed
+          const profileById = new Map(saved.profiles.map((pr) => [pr.id, pr]));
+          const sessions = this.storage.listSessions().map((sess) => {
+            const prof = profileById.get(sess.profileId);
+            if (
+              prof &&
+              prof.defaultContextPreset &&
+              prof.defaultContextPreset !== "custom" &&
+              sess.contextConfig.preset !== "custom" &&
+              sess.contextConfig.preset !== prof.defaultContextPreset
+            ) {
+              const nextPreset = prof.defaultContextPreset;
+              const updated: SessionRecord = {
+                ...sess,
+                contextConfig: resolvePruningConfig({
+                  ...CONTEXT_PRESETS[nextPreset],
+                  preset: nextPreset,
+                }),
+              };
+              return this.storage.saveSession(updated);
+            }
+            return sess;
+          });
           const ws = typeof p.workspaceId === "string" ? this.storage.getWorkspace(p.workspaceId) : undefined;
           const mcpStatuses = await this.mcpManager.syncServers(saved.mcpServers, ws?.path);
           for (const ctrl of this.controllers.values()) ctrl.refreshTools();
-          return { id: req.id, result: { settings: saved, mcpStatuses } };
+          return {
+            id: req.id,
+            result: {
+              settings: saved,
+              mcpStatuses,
+              sessions: sessions.map((s) => ({
+                ...s,
+                isRunning: this.controllers.get(s.id)?.isRunning() ?? false,
+              })),
+            },
+          };
         }
 
         case "models.discover": {
@@ -388,6 +422,7 @@ export class WorkbenchDaemonServer {
           const sessionId = String(p.sessionId ?? "");
           const session = this.storage.getSession(sessionId);
           if (!session) throw new Error(`Session not found: ${sessionId}`);
+          const prevProfileId = session.profileId;
           if (typeof p.title === "string") session.title = p.title;
           if (typeof p.profileId === "string") session.profileId = p.profileId;
           if (typeof p.thinkingLevel === "string") {
@@ -397,9 +432,34 @@ export class WorkbenchDaemonServer {
             session.permissionMode = p.permissionMode as PermissionMode;
           }
           if (p.contextConfig && typeof p.contextConfig === "object") {
-            session.contextConfig = resolvePruningConfig(
-              p.contextConfig as Partial<ContextPruningConfig>,
-            );
+            const patch = p.contextConfig as Partial<ContextPruningConfig>;
+            const nextPreset = patch.preset;
+            if (
+              nextPreset &&
+              nextPreset !== "custom" &&
+              nextPreset !== session.contextConfig.preset
+            ) {
+              // Switching to a named preset resets knobs cleanly to that preset's defaults
+              session.contextConfig = resolvePruningConfig({
+                ...CONTEXT_PRESETS[nextPreset],
+                preset: nextPreset,
+              });
+            } else {
+              session.contextConfig = resolvePruningConfig(patch);
+            }
+          } else if (
+            typeof p.profileId === "string" &&
+            p.profileId !== prevProfileId &&
+            session.contextConfig.preset !== "custom"
+          ) {
+            const settings = this.storage.getSettings();
+            const prof = settings.profiles.find((pr) => pr.id === p.profileId);
+            if (prof && prof.defaultContextPreset && prof.defaultContextPreset !== "custom") {
+              session.contextConfig = resolvePruningConfig({
+                ...CONTEXT_PRESETS[prof.defaultContextPreset],
+                preset: prof.defaultContextPreset,
+              });
+            }
           }
           if (p.verificationConfig && typeof p.verificationConfig === "object") {
             session.verificationConfig = {

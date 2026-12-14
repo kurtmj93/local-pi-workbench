@@ -370,7 +370,19 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     if (!current) return;
     const mergedParams: Record<string, unknown> = { sessionId, ...patch };
     if (patch.contextConfig) {
-      mergedParams.contextConfig = { ...current.contextConfig, ...patch.contextConfig };
+      const nextPreset = patch.contextConfig.preset;
+      if (
+        nextPreset &&
+        nextPreset !== "custom" &&
+        nextPreset !== current.contextConfig.preset
+      ) {
+        const presetDefaults = get().presets[nextPreset];
+        mergedParams.contextConfig = presetDefaults
+          ? { ...presetDefaults, preset: nextPreset }
+          : { preset: nextPreset };
+      } else {
+        mergedParams.contextConfig = { ...current.contextConfig, ...patch.contextConfig };
+      }
     }
     if (patch.verificationConfig) {
       mergedParams.verificationConfig = {
@@ -388,6 +400,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     const res = await daemonClient.call<{
       settings: AppSettings;
       mcpStatuses?: McpServerStatus[];
+      sessions?: SessionRecord[];
     }>("settings.save", {
       settings,
       workspaceId: get().activeWorkspaceId ?? undefined,
@@ -395,6 +408,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     set({
       settings: res.settings,
       ...(res.mcpStatuses ? { mcpStatuses: res.mcpStatuses } : {}),
+      ...(res.sessions ? { sessions: res.sessions } : {}),
     });
   },
 
