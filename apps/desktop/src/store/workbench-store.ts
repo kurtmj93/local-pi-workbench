@@ -35,6 +35,19 @@ export interface StreamingDraft {
   thinking: string;
 }
 
+/**
+ * Isolated streaming store so 60fps reasoning/text deltas ONLY re-render
+ * `StreamingBubble` and never trigger re-renders across App, Sidebar,
+ * Composer, WorkbenchDock, or historical messages.
+ */
+export const useStreamingStore = create<{
+  streaming: StreamingDraft | null;
+  setStreaming: (next: StreamingDraft | null) => void;
+}>((set) => ({
+  streaming: null,
+  setStreaming: (streaming) => set({ streaming }),
+}));
+
 export interface ActiveToolStatus {
   toolCallId: string;
   toolName: string;
@@ -62,7 +75,6 @@ interface WorkbenchStore {
   searchResults: SessionSearchHit[];
 
   messages: ChatMessage[];
-  streaming: StreamingDraft | null;
   activeTools: ActiveToolStatus[];
   statusText: string | null;
   isRunning: boolean;
@@ -158,7 +170,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   searchResults: [],
 
   messages: [],
-  streaming: null,
   activeTools: [],
   statusText: null,
   isRunning: false,
@@ -311,12 +322,12 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
 
   async selectSession(sessionId) {
     clearPendingDeltas();
+    useStreamingStore.getState().setStreaming(null);
     const detail = await daemonClient.call<SessionDetailPayload>("sessions.get", { sessionId });
     set({
       activeSessionId: detail.session.id,
       activeWorkspaceId: detail.session.workspaceId,
       messages: detail.messages,
-      streaming: null,
       activeTools: [],
       isRunning: Boolean(detail.session.isRunning),
       telemetry: detail.telemetry,
@@ -499,11 +510,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         ),
       });
       if (ev.sessionId === activeId) {
-        if (!ev.isRunning) clearPendingDeltas();
+        if (!ev.isRunning) {
+          clearPendingDeltas();
+          useStreamingStore.getState().setStreaming(null);
+        }
         set({
           isRunning: ev.isRunning,
           statusText: ev.statusText ?? null,
-          ...(ev.isRunning ? {} : { streaming: null, activeTools: [] }),
+          ...(ev.isRunning ? {} : { activeTools: [] }),
         });
         if (!ev.isRunning) void get().refreshChangedFiles();
       }
@@ -534,17 +548,16 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
           const prevText = pendingTextDelta;
           const prevThink = pendingThinkingDelta;
           clearPendingDeltas();
-          const cur = get().streaming;
-          set({
-            streaming:
-              !cur || cur.messageId !== prevId
-                ? { messageId: prevId, text: prevText, thinking: prevThink }
-                : {
-                    ...cur,
-                    text: cur.text + prevText,
-                    thinking: cur.thinking + prevThink,
-                  },
-          });
+          const cur = useStreamingStore.getState().streaming;
+          useStreamingStore.getState().setStreaming(
+            !cur || cur.messageId !== prevId
+              ? { messageId: prevId, text: prevText, thinking: prevThink }
+              : {
+                  ...cur,
+                  text: cur.text + prevText,
+                  thinking: cur.thinking + prevThink,
+                },
+          );
         }
         pendingDeltaSessionId = ev.sessionId;
         pendingDeltaMsgId = ev.messageId;
@@ -564,22 +577,18 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
             pendingTextDelta = "";
             pendingThinkingDelta = "";
             if (!addText && !addThink) return;
-            const cur = get().streaming;
+            const cur = useStreamingStore.getState().streaming;
             if (!cur || cur.messageId !== msgId) {
-              set({
-                streaming: {
-                  messageId: msgId,
-                  text: addText,
-                  thinking: addThink,
-                },
+              useStreamingStore.getState().setStreaming({
+                messageId: msgId,
+                text: addText,
+                thinking: addThink,
               });
             } else {
-              set({
-                streaming: {
-                  ...cur,
-                  text: addText ? cur.text + addText : cur.text,
-                  thinking: addThink ? cur.thinking + addThink : cur.thinking,
-                },
+              useStreamingStore.getState().setStreaming({
+                ...cur,
+                text: addText ? cur.text + addText : cur.text,
+                thinking: addThink ? cur.thinking + addThink : cur.thinking,
               });
             }
           });
@@ -587,17 +596,19 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         break;
       }
       case "chat.message": {
-        if (pendingDeltaMsgId === ev.message.id || ev.message.role === "assistant") {
+        const curStream = useStreamingStore.getState().streaming;
+        if (
+          pendingDeltaMsgId === ev.message.id ||
+          curStream?.messageId === ev.message.id ||
+          ev.message.role === "assistant"
+        ) {
           clearPendingDeltas();
+          useStreamingStore.getState().setStreaming(null);
         }
         const msgs = get().messages;
         const already = msgs.some((m) => m.id === ev.message.id);
         set({
           messages: already ? msgs : [...msgs, ev.message],
-          streaming:
-            get().streaming?.messageId === ev.message.id || ev.message.role === "assistant"
-              ? null
-              : get().streaming,
         });
         break;
       }

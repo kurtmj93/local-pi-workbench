@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useWorkbenchStore } from "../store/workbench-store";
+import { useStreamingStore, useWorkbenchStore } from "../store/workbench-store";
 import { MarkdownView } from "./MarkdownView";
 
 const ThinkingBlock = memo(function ThinkingBlock({
@@ -278,7 +278,7 @@ const MessageRow = memo(function MessageRow({
  * this single active bubble instead of re-rendering every past message in ChatPane.
  */
 function StreamingBubble({ onGrow }: { onGrow: () => void }) {
-  const streaming = useWorkbenchStore((s) => s.streaming);
+  const streaming = useStreamingStore((s) => s.streaming);
 
   useEffect(() => {
     if (streaming) onGrow();
@@ -302,7 +302,7 @@ function StreamingBubble({ onGrow }: { onGrow: () => void }) {
 export function ChatPane() {
   const activeSessionId = useWorkbenchStore((s) => s.activeSessionId);
   const messages = useWorkbenchStore((s) => s.messages);
-  const hasStreaming = useWorkbenchStore((s) => s.streaming !== null);
+  const hasStreaming = useStreamingStore((s) => s.streaming !== null);
   const activeTools = useWorkbenchStore((s) => s.activeTools);
   const pendingApprovals = useWorkbenchStore((s) => s.pendingApprovals);
   const todos = useWorkbenchStore((s) => s.todos);
