@@ -33,12 +33,13 @@ def parse_args():
 
 def scene_bounds(scene):
     depsgraph = bpy.context.evaluated_depsgraph_get()
+    meshes = [o for o in scene.objects if o.type == "MESH" and not o.hide_viewport]
+    non_catcher = [o for o in meshes if not getattr(o, "is_shadow_catcher", False)]
+    targets = non_catcher or meshes
     gmin = [math.inf, math.inf, math.inf]
     gmax = [-math.inf, -math.inf, -math.inf]
     count = 0
-    for obj in scene.objects:
-        if obj.type != "MESH" or obj.hide_viewport:
-            continue
+    for obj in targets:
         eval_obj = obj.evaluated_get(depsgraph)
         for corner in eval_obj.bound_box:
             pt = eval_obj.matrix_world @ Vector(corner)
@@ -64,7 +65,6 @@ def aim_camera(cam_obj, loc, target):
 
 
 def pick_engine(requested):
-    available = {e.bl_idname for e in bpy.types.RenderEngine.__subclasses__()}
     # Built-in engines are always accepted by enum property on scene.render.engine
     prop = bpy.types.RenderSettings.bl_rna.properties["engine"]
     valid = {item.identifier for item in prop.enum_items}
@@ -81,6 +81,17 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     scene = bpy.context.scene
     center, radius = scene_bounds(scene)
+
+    # Hide shadow-catcher planes (e.g. 300m studio floors) during preview render/GLB export
+    non_catcher = [
+        o for o in scene.objects
+        if o.type == "MESH" and not o.hide_viewport and not getattr(o, "is_shadow_catcher", False)
+    ]
+    if non_catcher:
+        for o in scene.objects:
+            if o.type == "MESH" and getattr(o, "is_shadow_catcher", False):
+                o.hide_render = True
+                o.hide_viewport = True
 
     outputs = []
 
