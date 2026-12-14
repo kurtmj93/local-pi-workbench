@@ -123,7 +123,7 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
   };
 }
 
-function toChatBlocks(content: unknown): ChatContentBlock[] {
+export function toChatBlocks(content: unknown): ChatContentBlock[] {
   if (typeof content === "string") {
     return content ? [{ type: "text", text: content }] : [];
   }
@@ -135,7 +135,13 @@ function toChatBlocks(content: unknown): ChatContentBlock[] {
     if (b.type === "text" && typeof b.text === "string") {
       blocks.push({ type: "text", text: b.text });
     } else if (b.type === "thinking" && typeof b.thinking === "string") {
-      blocks.push({ type: "thinking", thinking: b.thinking });
+      blocks.push({
+        type: "thinking",
+        thinking: b.thinking,
+        ...(typeof b.thinkingSignature === "string" && b.thinkingSignature.length > 0
+          ? { thinkingSignature: b.thinkingSignature }
+          : {}),
+      });
     } else if (b.type === "image" && typeof b.data === "string") {
       blocks.push({
         type: "image",
@@ -154,7 +160,7 @@ function toChatBlocks(content: unknown): ChatContentBlock[] {
   return blocks;
 }
 
-function toAgentMessages(history: ChatMessage[], profile: ProviderProfile, api: string): AgentMessage[] {
+export function toAgentMessages(history: ChatMessage[], profile: ProviderProfile, api: string): AgentMessage[] {
   const out: AgentMessage[] = [];
   for (const m of history) {
     if (m.role === "system") continue;
@@ -174,7 +180,14 @@ function toAgentMessages(history: ChatMessage[], profile: ProviderProfile, api: 
       const content = m.content
         .map((b) => {
           if (b.type === "thinking" && b.thinking) {
-            return { type: "thinking" as const, thinking: b.thinking };
+            const sig =
+              b.thinkingSignature ??
+              (api === "openai-completions" ? "reasoning_content" : undefined);
+            return {
+              type: "thinking" as const,
+              thinking: b.thinking,
+              ...(sig ? { thinkingSignature: sig } : {}),
+            };
           }
           if (b.type === "toolCall" && b.toolCallId && b.toolName) {
             return {

@@ -112,6 +112,7 @@ export interface ChatContentBlock {
   type: "text" | "thinking" | "image" | "toolCall";
   text?: string;
   thinking?: string;
+  thinkingSignature?: string;
   mimeType?: string;
   data?: string;
   url?: string;

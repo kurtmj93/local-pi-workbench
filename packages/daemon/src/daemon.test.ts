@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { parseTransientRetryDelayMs } from "./agent-session.js";
+import { parseTransientRetryDelayMs, toAgentMessages, toChatBlocks } from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { WorkbenchDaemonServer } from "./server.js";
@@ -227,6 +227,70 @@ test("parseTransientRetryDelayMs retries 429/503/rate limits and skips 401/400",
   assert.equal(parseTransientRetryDelayMs("Please retry in 12s", 0), 14000);
   assert.equal(parseTransientRetryDelayMs("401 Unauthorized invalid api key", 0), null);
   assert.equal(parseTransientRetryDelayMs("400 Bad Request", 0), null);
+});
+
+test("toChatBlocks and toAgentMessages preserve thinkingSignature across reloads", () => {
+  const blocks = toChatBlocks([
+    { type: "thinking", thinking: "step 1", thinkingSignature: "reasoning_content" },
+    { type: "thinking", thinking: "signed", thinkingSignature: "EqoBCkY..." },
+    { type: "text", text: "done" },
+  ]);
+  assert.equal(blocks[0].thinkingSignature, "reasoning_content");
+  assert.equal(blocks[1].thinkingSignature, "EqoBCkY...");
+
+  const dummyProfile = {
+    id: "p1",
+    name: "Local",
+    kind: "openai-compatible" as const,
+    baseUrl: "http://127.0.0.1:8080/v1",
+    apiKey: "local",
+    modelId: "qwen",
+    contextWindow: 131072,
+    maxTokens: 16384,
+    supportsImages: true,
+    supportsReasoning: true,
+    defaultThinking: "medium" as const,
+    defaultContextPreset: "local-tight" as const,
+  };
+
+  // Explicit signature round-trip + legacy openai-completions fallback when signature absent
+  const restored = toAgentMessages(
+    [
+      {
+        id: "m1",
+        role: "assistant",
+        timestamp: 1,
+        content: [
+          { type: "thinking", thinking: "explicit", thinkingSignature: "reasoning" },
+          { type: "thinking", thinking: "legacy" },
+          { type: "text", text: "ok" },
+        ],
+      },
+    ],
+    dummyProfile,
+    "openai-completions",
+  );
+  const content = (restored[0] as unknown as { content: Array<Record<string, unknown>> }).content;
+  assert.equal(content[0].thinkingSignature, "reasoning");
+  assert.equal(content[1].thinkingSignature, "reasoning_content");
+
+  // Never fabricate signatures on Anthropic/Gemini APIs
+  const restoredAnthropic = toAgentMessages(
+    [
+      {
+        id: "m2",
+        role: "assistant",
+        timestamp: 2,
+        content: [{ type: "thinking", thinking: "unsigned" }, { type: "text", text: "ok" }],
+      },
+    ],
+    { ...dummyProfile, kind: "anthropic" },
+    "anthropic-messages",
+  );
+  const anthContent = (
+    restoredAnthropic[0] as unknown as { content: Array<Record<string, unknown>> }
+  ).content;
+  assert.equal(anthContent[0].thinkingSignature, undefined);
 });
 
 test("session fork, full-text search, inspect_subagent tool, and git worktree lifecycle work", async () => {
