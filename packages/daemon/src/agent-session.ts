@@ -1111,7 +1111,10 @@ export class SessionController {
       if (turn1.aborted || ac.signal.aborted) return;
 
       const latestSession = this.storage.getSession(this.sessionId) ?? session;
-      if (latestSession.verificationConfig.deterministicAudit) {
+      const vcfg = latestSession.verificationConfig;
+      const hasReplayChecks =
+        vcfg.contractReplay !== false && this.storage.loadReplayChecks(this.sessionId).length > 0;
+      if (vcfg.deterministicAudit || vcfg.semanticReview || hasReplayChecks) {
         await this.executeVerification(prompt, turn1.finalMessage, ac.signal);
       }
     } finally {
@@ -1209,7 +1212,8 @@ export class SessionController {
         return this.runReadOnlySemanticReview({ mode, systemPrompt, prompt, images, signal });
       },
       extraAudit:
-        vcfg.contractReplay !== false
+        vcfg.contractReplay !== false &&
+        (vcfg.deterministicAudit || this.storage.loadReplayChecks(this.sessionId).length > 0)
           ? async (ctx) => {
               const findings = auditExplicitFileContracts(ctx.workspaceDir, ctx.instruction);
               const existing = this.storage.loadReplayChecks(this.sessionId);

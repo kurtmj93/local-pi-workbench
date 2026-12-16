@@ -5,7 +5,7 @@ import type {
   VerificationRoundRecord,
   VerificationRunState,
 } from "@pi-workbench/shared";
-import { countErrorsByCategory, mergeAuditFindings } from "./report.js";
+import { countErrorsByCategory, createAuditReport, mergeAuditFindings } from "./report.js";
 import {
   buildRollbackContextPrompt,
   buildSemanticCleanupPrompt,
@@ -72,7 +72,11 @@ export async function runVerificationPipeline(
     });
   };
 
-  if (!config.deterministicAudit) {
+  const runDomainAudit = Boolean(config.deterministicAudit);
+  const runExtraAudit = Boolean(options.extraAudit);
+  const runSemantic = Boolean(config.semanticReview && options.runSemanticReview);
+
+  if (!runDomainAudit && !runExtraAudit && !runSemantic) {
     state.finishedAt = Date.now();
     emit();
     return { finalMessage: currentFinalMessage, state, latestReport: null };
@@ -92,7 +96,12 @@ export async function runVerificationPipeline(
 
   const runCombinedAudit = async (): Promise<AuditReport> => {
     const ctx = makeCtx();
-    const base = await plugin.audit(ctx);
+    const base = runDomainAudit
+      ? await plugin.audit(ctx)
+      : createAuditReport({
+          pluginId: runExtraAudit ? "contract-replay" : "semantic-only",
+          checkedFiles: options.touchedFiles,
+        });
     if (!options.extraAudit || signal.aborted) return base;
     const extraFindings = await options.extraAudit(ctx, base);
     return mergeAuditFindings(base, extraFindings);
@@ -126,7 +135,7 @@ export async function runVerificationPipeline(
   };
 
   const refreshPreviews = async (report: AuditReport): Promise<PreviewArtifactDTO[]> => {
-    if (!plugin.capturePreviews || signal.aborted) return state.previews;
+    if (!runDomainAudit || !plugin.capturePreviews || signal.aborted) return state.previews;
     state.phase = "capturing_previews";
     emit();
     try {
@@ -139,22 +148,30 @@ export async function runVerificationPipeline(
     }
   };
 
-  // --- Stage 1: Pass 1 Deterministic Audit ---
-  state.phase = "auditing";
-  emit();
-  const auditT0 = Date.now();
-  let report = await runCombinedAudit();
-  state.latestReport = report.toDTO();
-  state.timeline.push({
-    id: randomUUID(),
-    stage: "pass1_audit",
-    round: 0,
-    timestamp: Date.now(),
-    durationMs: Date.now() - auditT0,
-    summary: report.summaryLine(),
-    report: report.toDTO(),
-  });
-  emit();
+  // --- Stage 1: Pass 1 Deterministic / Contract Replay Audit ---
+  let report: AuditReport;
+  if (runDomainAudit || runExtraAudit) {
+    state.phase = "auditing";
+    emit();
+    const auditT0 = Date.now();
+    report = await runCombinedAudit();
+    state.latestReport = report.toDTO();
+    state.timeline.push({
+      id: randomUUID(),
+      stage: "pass1_audit",
+      round: 0,
+      timestamp: Date.now(),
+      durationMs: Date.now() - auditT0,
+      summary: report.summaryLine(),
+      report: report.toDTO(),
+    });
+    emit();
+  } else {
+    report = createAuditReport({
+      pluginId: "semantic-only",
+      checkedFiles: options.touchedFiles,
+    });
+  }
 
   if (signal.aborted) {
     state.phase = "cancelled";

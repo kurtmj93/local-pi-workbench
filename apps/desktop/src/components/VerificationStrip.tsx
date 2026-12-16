@@ -106,13 +106,13 @@ export function VerificationStrip() {
         {/* Toggle 2: Auto-Repair (max rounds) */}
         <div
           className={`flex items-center gap-1.5 ${
-            vc.deterministicAudit ? "text-zinc-300" : "opacity-45"
+            vc.deterministicAudit || replayChecks.length > 0 ? "text-zinc-300" : "opacity-45"
           }`}
         >
           <label className="flex cursor-pointer items-center gap-1.5">
             <input
               type="checkbox"
-              disabled={!vc.deterministicAudit}
+              disabled={!vc.deterministicAudit && replayChecks.length === 0}
               checked={vc.autoRepair}
               onChange={(e) => patchVc({ autoRepair: e.target.checked })}
               className="accent-emerald-500"
@@ -123,7 +123,7 @@ export function VerificationStrip() {
             <NumericInput
               min={1}
               max={6}
-              disabled={!vc.deterministicAudit}
+              disabled={!vc.deterministicAudit && replayChecks.length === 0}
               value={vc.maxRepairRounds}
               onCommit={(maxRepairRounds) => patchVc({ maxRepairRounds })}
               className="w-11 rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 text-center font-mono text-[11px] text-zinc-200"
@@ -135,12 +135,14 @@ export function VerificationStrip() {
         {/* Toggle 3: Snapshot & Rollback */}
         <label
           className={`flex cursor-pointer items-center gap-1.5 ${
-            vc.deterministicAudit ? "text-zinc-300" : "opacity-45"
+            vc.deterministicAudit || vc.semanticReview || replayChecks.length > 0
+              ? "text-zinc-300"
+              : "opacity-45"
           }`}
         >
           <input
             type="checkbox"
-            disabled={!vc.deterministicAudit}
+            disabled={!vc.deterministicAudit && !vc.semanticReview && replayChecks.length === 0}
             checked={vc.snapshotRollback}
             onChange={(e) => patchVc({ snapshotRollback: e.target.checked })}
             className="accent-emerald-500"
@@ -181,16 +183,14 @@ export function VerificationStrip() {
           )}
         </label>
 
-        {/* Toggle 4: Semantic Self-Review */}
-        <div
-          className={`flex items-center gap-1.5 ${
-            vc.deterministicAudit ? "text-zinc-300" : "opacity-45"
-          }`}
-        >
-          <label className="flex cursor-pointer items-center gap-1.5">
+        {/* Toggle 5: Semantic Self-Review (independently toggleable) */}
+        <div className="flex items-center gap-1.5 text-zinc-300">
+          <label
+            className="flex cursor-pointer items-center gap-1.5"
+            title="Run a read-only second-pass review against your prompt after the agent finishes (works with or without Deterministic Audit)"
+          >
             <input
               type="checkbox"
-              disabled={!vc.deterministicAudit}
               checked={vc.semanticReview}
               onChange={(e) => patchVc({ semanticReview: e.target.checked })}
               className="accent-emerald-500"
@@ -199,7 +199,6 @@ export function VerificationStrip() {
           </label>
           {vc.semanticReview && (
             <select
-              disabled={!vc.deterministicAudit}
               value={vc.semanticReviewMode}
               onChange={(e) =>
                 patchVc({ semanticReviewMode: e.target.value as SemanticReviewMode })

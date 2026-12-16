@@ -52,7 +52,12 @@ export function applyLineRangeEdit(
   if (startLine < 1 || startLine > totalLines + 1) {
     throw new Error(`start_line ${startLine} is out of range (file has ${totalLines} lines).`);
   }
-  if (endLine < startLine - 1 || endLine > totalLines) {
+  // Treat start_line == totalLines + 1 and end_line == totalLines + 1 as pure EOF append
+  // (equivalent to start_line = totalLines + 1, end_line = totalLines) while still rejecting
+  // all other out-of-range end_line values.
+  const isEofAppend = startLine === totalLines + 1 && endLine === totalLines + 1;
+  const effectiveEnd = isEofAppend ? totalLines : endLine;
+  if (effectiveEnd < startLine - 1 || effectiveEnd > totalLines) {
     throw new Error(
       `end_line ${endLine} is out of range for start_line ${startLine} (file has ${totalLines} lines).`,
     );
@@ -64,11 +69,11 @@ export function applyLineRangeEdit(
       ? []
       : (normalizedNew.endsWith("\n") ? normalizedNew.slice(0, -1) : normalizedNew).split("\n");
 
-  const oldCount = endLine - startLine + 1;
+  const oldCount = effectiveEnd - startLine + 1;
   const updatedLines = [
     ...lines.slice(0, startLine - 1),
     ...replacementLines,
-    ...lines.slice(endLine),
+    ...lines.slice(effectiveEnd),
   ];
   let updated = updatedLines.join("\n");
   if ((hadTrailingNewline || normalizedNew.endsWith("\n")) && updatedLines.length > 0) {
@@ -500,7 +505,7 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
     name: "edit_lines",
     label: "Edit Lines",
     description:
-      "Replace an inclusive 1-based line range [start_line, end_line] without exact-string matching. Pass end_line = start_line - 1 to insert before start_line.",
+      "Replace an inclusive 1-based line range [start_line, end_line] without exact-string matching. Pass end_line = start_line - 1 to insert before start_line, or start_line = totalLines + 1 (with end_line = totalLines or totalLines + 1) to append at EOF.",
     parameters: Type.Object({
       path: Type.String({ description: "File path relative to workspace or absolute." }),
       start_line: Type.Integer({ description: "1-based start line (inclusive)." }),

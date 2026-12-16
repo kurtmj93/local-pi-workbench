@@ -87,6 +87,47 @@ test("deterministicAudit=false short-circuits without running audit", async () =
   assert.equal(res.finalMessage, "All done");
 });
 
+test("semanticReview runs independently when deterministicAudit=false without calling plugin.audit", async () => {
+  let audited = false;
+  let reviewed = false;
+  let fixed = false;
+  const mock = makeMockPlugin([createAuditReport({ pluginId: "mock" })]);
+  mock.plugin.audit = async () => {
+    audited = true;
+    return createAuditReport({ pluginId: "mock" });
+  };
+  const res = await runVerificationPipeline({
+    config: makeBaseConfig({
+      deterministicAudit: false,
+      semanticReview: true,
+      semanticReviewMode: "in_context",
+    }),
+    plugin: mock.plugin,
+    workspaceDir: "/tmp",
+    sessionDir: "/tmp",
+    previewDir: "/tmp",
+    instruction: "Write a clean summary",
+    initialFinalMessage: "Draft summary",
+    touchedFiles: ["README.md"],
+    exec: dummyExec,
+    continueWorker: async ({ tag }) => {
+      assert.equal(tag, "semantic_fix");
+      fixed = true;
+      return { finalMessage: "Improved summary", producedTokens: true };
+    },
+    runSemanticReview: async () => {
+      reviewed = true;
+      return { rawText: "1. Missing conclusion section." };
+    },
+    signal: new AbortController().signal,
+  });
+  assert.equal(audited, false);
+  assert.equal(reviewed, true);
+  assert.equal(fixed, true);
+  assert.equal(res.state.phase, "passed");
+  assert.equal(res.finalMessage, "Improved summary");
+});
+
 test("rollback on regression restores snapshot, informs model on next round, and recovers cleanly", async () => {
   const err1 = createAuditReport({
     pluginId: "mock",

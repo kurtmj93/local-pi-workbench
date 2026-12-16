@@ -18,12 +18,23 @@ import {
 } from "./tools.js";
 import { createSessionWorktree, removeSessionWorktree } from "./worktrees.js";
 
-test("applyLineRangeEdit replaces and inserts lines cleanly", () => {
+test("applyLineRangeEdit replaces, inserts, appends at EOF, and guards invalid ranges", () => {
   const orig = "a\nb\nc\nd\n";
   const replaced = applyLineRangeEdit(orig, 2, 3, "B\nC");
   assert.equal(replaced.updated, "a\nB\nC\nd\n");
   const inserted = applyLineRangeEdit(orig, 2, 1, "X");
   assert.equal(inserted.updated, "a\nX\nb\nc\nd\n");
+  // Pure EOF append works with both (total+1, total) and (total+1, total+1)
+  const appended1 = applyLineRangeEdit(orig, 5, 4, "e");
+  assert.equal(appended1.updated, "a\nb\nc\nd\ne\n");
+  assert.equal(appended1.oldCount, 0);
+  const appended2 = applyLineRangeEdit(orig, 5, 5, "e\nf");
+  assert.equal(appended2.updated, "a\nb\nc\nd\ne\nf\n");
+  assert.equal(appended2.oldCount, 0);
+  // Real out-of-range edits still throw
+  assert.throws(() => applyLineRangeEdit(orig, 3, 5, "bad"), /out of range/);
+  assert.throws(() => applyLineRangeEdit(orig, 5, 6, "bad"), /out of range/);
+  assert.throws(() => applyLineRangeEdit(orig, 6, 6, "bad"), /out of range/);
 });
 
 test("capBashOutput preserves head and tail when exceeding limit", () => {
