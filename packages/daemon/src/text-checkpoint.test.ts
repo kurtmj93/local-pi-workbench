@@ -77,22 +77,19 @@ test("reuses previous evidence without retaining an in-flight tool call", () => 
   assert.equal(buildTextCheckpoint({ ...defaults, entries: [call("a", "bash", {})] }), undefined);
 });
 
-test("preserves pinned brief reads predating the tail and uses newest facts", () => {
+test("preserves pinned SKILL.md reads predating the tail and uses newest version", () => {
   const entries = [
-    call("brief", "read", { path: "task.md" }),
-    result("brief", "Full deliverable constraints."),
-    call("notes1", "read", { path: "/tmp/facts.md" }),
-    result("notes1", "Draft threshold is 12."),
+    call("skill1", "read", { path: ".agents/skills/bionic-blender/SKILL.md" }),
+    result("skill1", "Draft pipeline rules v1."),
     call("a", "read", { path: "spec.txt" }),
     result("a", "Relevant section."),
-    call("notes2", "read", { path: "/tmp/facts.md" }),
-    result("notes2", "Verified threshold is 18."),
+    call("skill2", "read", { path: ".agents/skills/bionic-blender/SKILL.md" }),
+    result("skill2", "Updated pipeline rules v2."),
   ];
   const checkpoint = buildTextCheckpoint({ ...defaults, entries });
   assert.ok(checkpoint);
-  assert.match(checkpoint.text, /read \/app\/task.md\nFull deliverable constraints/);
-  assert.match(checkpoint.text, /Verified threshold is 18/);
-  assert.doesNotMatch(checkpoint.text, /Draft threshold/);
+  assert.match(checkpoint.text, /SKILL\.md\nUpdated pipeline rules v2/);
+  assert.doesNotMatch(checkpoint.text, /Draft pipeline rules v1/);
 });
 
 test("appends completed messages after cached request and rejects invalidated prefixes", () => {

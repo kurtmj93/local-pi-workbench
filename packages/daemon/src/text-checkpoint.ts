@@ -108,7 +108,7 @@ export function buildTextCheckpoint(input: CheckpointInput): TextCheckpointResul
       const pinned =
         call.name === "read" &&
         typeof source === "string" &&
-        /(?:^|[\\/])(?:task|facts)\.md$/i.test(source);
+        /(?:^|[\\/])SKILL\.md$/i.test(source);
       if (index < cut && !pinned) continue;
       const output =
         typeof message.content === "string"
