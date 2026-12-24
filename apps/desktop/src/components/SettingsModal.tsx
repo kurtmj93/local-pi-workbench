@@ -1,10 +1,10 @@
 import type {
   AppSettings,
-  ContextPruningPresetId,
   DiscoveredModel,
   McpServerConfig,
   ProviderKind,
   ProviderProfile,
+  ThinkingLevel,
 } from "@pi-workbench/shared";
 import { Plug, Plus, RefreshCw, Save, Search, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -18,7 +18,6 @@ export function SettingsModal() {
     settingsOpen,
     setSettingsOpen,
     settings,
-    detectedBlenderPath,
     mcpStatuses,
     saveSettings,
     discoverModels,
@@ -65,12 +64,11 @@ export function SettingsModal() {
       baseUrl: "http://127.0.0.1:8080/v1",
       apiKey: "local",
       modelId: "my-model",
-      contextWindow: 131_072,
+      contextWindow: 163_840,
       maxTokens: 16_384,
       supportsImages: true,
       supportsReasoning: true,
-      defaultThinking: "medium",
-      defaultContextPreset: "local-tight",
+      defaultThinking: "high",
     };
     setDraft({ ...draft, profiles: [...draft.profiles, newProfile] });
     setSelectedProfileId(id);
@@ -186,7 +184,7 @@ export function SettingsModal() {
                     : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
-                Models &amp; Blender
+                Models
               </button>
               <button
                 type="button"
@@ -211,7 +209,7 @@ export function SettingsModal() {
           </button>
         </div>
 
-        {/* TAB 1: MODEL PROFILES & BLENDER */}
+        {/* TAB 1: MODEL PROFILES */}
         {tab === "profiles" && (
           <div className="grid min-h-0 flex-1 grid-cols-12 overflow-hidden">
             <div className="col-span-4 overflow-y-auto border-r border-zinc-800 p-3">
@@ -290,7 +288,7 @@ export function SettingsModal() {
                         className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
                       >
                         <option value="openai-compatible">
-                          OpenAI-Compatible (Local / vLLM / llama.cpp)
+                          OpenAI-Compatible (Local / Strata / llama.cpp)
                         </option>
                         <option value="anthropic">Anthropic Messages</option>
                         <option value="openai">OpenAI</option>
@@ -373,62 +371,40 @@ export function SettingsModal() {
                         max={2_000_000}
                         value={selected.contextWindow}
                         onCommit={(contextWindow) => updateProfile({ contextWindow })}
-                        placeholder="e.g. 131072 or 160000"
+                        placeholder="e.g. 163840 or 204800"
                         className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
                       />
                     </label>
-
-                    <label className="col-span-2 block">
-                      <span className="text-zinc-400">
-                        Default Context Pruning Preset (batch flush threshold &amp; retention window)
-                      </span>
+                    <label className="block">
+                      <span className="text-zinc-400">Max Output Tokens</span>
+                      <NumericInput
+                        min={512}
+                        max={131_072}
+                        value={selected.maxTokens}
+                        onCommit={(maxTokens) => updateProfile({ maxTokens })}
+                        className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-zinc-400">Default Thinking Level</span>
                       <select
-                        value={selected.defaultContextPreset}
+                        value={selected.defaultThinking}
                         onChange={(e) =>
-                          updateProfile({
-                            defaultContextPreset: e.target.value as ContextPruningPresetId,
-                          })
+                          updateProfile({ defaultThinking: e.target.value as ThinkingLevel })
                         }
                         className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-zinc-100"
                       >
-                        <option value="local-tight">
-                          Local Tight (96K–128K) — flush @ 40K chars · keep 6 tools / 3 imgs / 12 thinking + vision
-                        </option>
-                        <option value="local-large">
-                          Local Large (160K–256K) — flush @ 60K chars · keep 8 tools / 4 imgs / 16 thinking + vision
-                        </option>
-                        <option value="cloud">
-                          Cloud (200K–1M) — flush @ 100K chars · keep 8 tools / 4 imgs / 12 unsigned + vision (signed untouched)
-                        </option>
-                        <option value="off">
-                          Off — disable batched pruning (warm compaction @ 90% only)
-                        </option>
+                        <option value="off">Off</option>
+                        <option value="minimal">Minimal</option>
+                        <option value="low">Low</option>
+                        <option value="medium">Medium</option>
+                        <option value="high">High</option>
+                        <option value="xhigh">Max</option>
                       </select>
                     </label>
                   </div>
                 </div>
               )}
-
-              <div className="border-t border-zinc-800 pt-4">
-                <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-zinc-400">
-                  3D Blender Verifier &amp; Workstation Defaults
-                </div>
-                <label className="block">
-                  <span className="text-zinc-400">
-                    Blender Executable Path{" "}
-                    {detectedBlenderPath
-                      ? `(Auto-detected: ${detectedBlenderPath})`
-                      : "(Optional override)"}
-                  </span>
-                  <input
-                    type="text"
-                    value={draft.blenderPath}
-                    onChange={(e) => setDraft({ ...draft, blenderPath: e.target.value })}
-                    placeholder="C:\Program Files\Blender Foundation\Blender 4.3\blender.exe"
-                    className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
-                  />
-                </label>
-              </div>
             </div>
           </div>
         )}
@@ -438,9 +414,8 @@ export function SettingsModal() {
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-zinc-400">
-                Global MCP servers (plus workspace <code>.pi/mcp.json</code> or <code>.mcp.json</code>{" "}
-                auto-loaded automatically). Screenshots returned by Playwright/Chrome DevTools MCP
-                pass directly into the vision model and image-aging pruner.
+                Global MCP servers (plus workspace <code>.pi/mcp.json</code>, <code>.mcp.json</code>
+                , and <code>.agents/servers/*.json</code> auto-loaded automatically).
               </div>
               <div className="flex flex-wrap gap-1.5">
                 <button
@@ -502,7 +477,7 @@ export function SettingsModal() {
                   return (
                     <div
                       key={srv.id}
-                      className="rounded-xl border border-zinc-800 bg-zinc-950 p-3 space-y-2.5"
+                      className="space-y-2.5 rounded-xl border border-zinc-800 bg-zinc-950 p-3"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">

@@ -4,8 +4,6 @@ import type {
   ChangedFileItem,
   ChatImageAttachment,
   ChatMessage,
-  ContextEventRecord,
-  ContextPruningConfig,
   ContextTelemetrySnapshot,
   DaemonEvent,
   DiscoveredModel,
@@ -13,21 +11,18 @@ import type {
   PendingApproval,
   PermissionMode,
   ProviderProfile,
-  ReplayCheckOutcome,
   SessionDetailPayload,
   SessionRecord,
   SessionSearchHit,
   SkillSummary,
   ThinkingLevel,
   TodoItem,
-  VerificationConfig,
-  VerificationRunState,
-  VerifierDetectionInfo,
+  WorkspaceMediaItem,
   WorkspaceRecord,
 } from "@pi-workbench/shared";
 import { daemonClient } from "../lib/daemon-client";
 
-export type DockTab = "verification" | "previews" | "context" | "files";
+export type DockTab = "previews" | "files";
 
 export interface StreamingDraft {
   messageId: string;
@@ -61,9 +56,6 @@ interface WorkbenchStore {
   error: string | null;
 
   settings: AppSettings | null;
-  presets: Record<string, ContextPruningConfig>;
-  plugins: Array<{ id: string; label: string; description: string }>;
-  detectedBlenderPath: string | null;
   mcpStatuses: McpServerStatus[];
   projectInstructionSources: string[];
   skills: SkillSummary[];
@@ -80,13 +72,10 @@ interface WorkbenchStore {
   isRunning: boolean;
 
   telemetry: ContextTelemetrySnapshot | null;
-  contextEvents: ContextEventRecord[];
-  verificationState: VerificationRunState | null;
-  detections: VerifierDetectionInfo[];
   todos: TodoItem[];
-  replayChecks: ReplayCheckOutcome[];
   pendingApprovals: PendingApproval[];
   changedFiles: ChangedFileItem[];
+  mediaFiles: WorkspaceMediaItem[];
 
   dockOpen: boolean;
   dockTab: DockTab;
@@ -105,8 +94,6 @@ interface WorkbenchStore {
     profileId?: string;
     thinkingLevel?: ThinkingLevel;
     permissionMode?: PermissionMode;
-    contextConfig?: Partial<ContextPruningConfig>;
-    verificationConfig?: Partial<VerificationConfig>;
   }) => Promise<void>;
   saveSettings: (settings: AppSettings) => Promise<void>;
   discoverModels: (
@@ -115,14 +102,9 @@ interface WorkbenchStore {
   reloadMcp: () => Promise<void>;
   sendPrompt: (text: string, images?: ChatImageAttachment[]) => Promise<void>;
   abortTurn: () => Promise<void>;
-  compactNow: () => Promise<void>;
-  clearStubCache: () => Promise<void>;
-  runVerificationNow: () => Promise<void>;
-  runReplayChecksNow: () => Promise<void>;
-  removeReplayCheck: (checkId: string) => Promise<void>;
-  clearReplayChecks: () => Promise<void>;
   respondApproval: (approvalId: string, approved: boolean) => Promise<void>;
   refreshChangedFiles: () => Promise<void>;
+  refreshMedia: () => Promise<void>;
   setDockOpen: (open: boolean) => void;
   setDockTab: (tab: DockTab) => void;
   setSettingsOpen: (open: boolean) => void;
@@ -131,8 +113,6 @@ interface WorkbenchStore {
 
 let eventsBound = false;
 
-// Frame-coalesced streaming delta buffer so fast local models (100+ tok/s)
-// never trigger more than 1 React state update per animation frame.
 let pendingDeltaRaf: number | null = null;
 let pendingDeltaSessionId: string | null = null;
 let pendingDeltaMsgId: string | null = null;
@@ -156,9 +136,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   error: null,
 
   settings: null,
-  presets: {},
-  plugins: [],
-  detectedBlenderPath: null,
   mcpStatuses: [],
   projectInstructionSources: [],
   skills: [],
@@ -175,16 +152,13 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   isRunning: false,
 
   telemetry: null,
-  contextEvents: [],
-  verificationState: null,
-  detections: [],
   todos: [],
-  replayChecks: [],
   pendingApprovals: [],
   changedFiles: [],
+  mediaFiles: [],
 
   dockOpen: true,
-  dockTab: "verification",
+  dockTab: "previews",
   settingsOpen: false,
 
   async init() {
@@ -200,10 +174,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         settings: AppSettings;
         workspaces: WorkspaceRecord[];
         sessions: SessionRecord[];
-        presets: Record<string, ContextPruningConfig>;
-        detectedBlenderPath: string | null;
         mcpStatuses: McpServerStatus[];
-        plugins: Array<{ id: string; label: string; description: string }>;
       }>("app.bootstrap");
 
       const firstWs = boot.workspaces[0] ?? null;
@@ -217,10 +188,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         settings: boot.settings,
         workspaces: boot.workspaces,
         sessions: boot.sessions,
-        presets: boot.presets,
-        detectedBlenderPath: boot.detectedBlenderPath,
         mcpStatuses: boot.mcpStatuses ?? [],
-        plugins: boot.plugins,
         activeWorkspaceId: firstWs?.id ?? null,
       });
 
@@ -245,12 +213,12 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       await get().createSession(workspaceId);
     }
     void get().refreshChangedFiles();
+    void get().refreshMedia();
   },
 
   async addWorkspace(dirPath, name) {
     const res = await daemonClient.call<{
       workspace: WorkspaceRecord;
-      detections: VerifierDetectionInfo[];
       mcpStatuses?: McpServerStatus[];
     }>("workspaces.add", { path: dirPath, name });
     const workspaces = [
@@ -260,7 +228,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     set({
       workspaces,
       activeWorkspaceId: res.workspace.id,
-      detections: res.detections,
       ...(res.mcpStatuses ? { mcpStatuses: res.mcpStatuses } : {}),
     });
     const existing = get().sessions.find((s) => s.workspaceId === res.workspace.id);
@@ -278,7 +245,14 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     if (get().activeWorkspaceId === workspaceId) {
       const next = workspaces[0];
       if (next) await get().selectWorkspace(next.id);
-      else set({ activeWorkspaceId: null, activeSessionId: null, messages: [] });
+      else
+        set({
+          activeWorkspaceId: null,
+          activeSessionId: null,
+          messages: [],
+          mediaFiles: [],
+          changedFiles: [],
+        });
     }
   },
 
@@ -331,11 +305,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       activeTools: [],
       isRunning: Boolean(detail.session.isRunning),
       telemetry: detail.telemetry,
-      contextEvents: detail.contextEvents,
-      verificationState: detail.verificationState,
-      detections: detail.detections,
       todos: detail.todos,
-      replayChecks: detail.replayChecks ?? [],
       pendingApprovals: detail.pendingApprovals,
       projectInstructionSources: detail.projectInstructionSources ?? [],
       skills: detail.skills ?? [],
@@ -343,6 +313,7 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       sessions: get().sessions.map((s) => (s.id === detail.session.id ? detail.session : s)),
     });
     void get().refreshChangedFiles();
+    void get().refreshMedia();
   },
 
   async deleteSession(sessionId) {
@@ -357,8 +328,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
           activeSessionId: null,
           messages: [],
           telemetry: null,
-          verificationState: null,
-          replayChecks: [],
         });
     }
   },
@@ -366,31 +335,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
   async updateSession(patch) {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
-    const current = get().sessions.find((s) => s.id === sessionId);
-    if (!current) return;
-    const mergedParams: Record<string, unknown> = { sessionId, ...patch };
-    if (patch.contextConfig) {
-      const nextPreset = patch.contextConfig.preset;
-      if (
-        nextPreset &&
-        nextPreset !== "custom" &&
-        nextPreset !== current.contextConfig.preset
-      ) {
-        const presetDefaults = get().presets[nextPreset];
-        mergedParams.contextConfig = presetDefaults
-          ? { ...presetDefaults, preset: nextPreset }
-          : { preset: nextPreset };
-      } else {
-        mergedParams.contextConfig = { ...current.contextConfig, ...patch.contextConfig };
-      }
-    }
-    if (patch.verificationConfig) {
-      mergedParams.verificationConfig = {
-        ...current.verificationConfig,
-        ...patch.verificationConfig,
-      };
-    }
-    const res = await daemonClient.call<{ session: SessionRecord }>("sessions.update", mergedParams);
+    const res = await daemonClient.call<{ session: SessionRecord }>("sessions.update", {
+      sessionId,
+      ...patch,
+    });
     set({
       sessions: get().sessions.map((s) => (s.id === res.session.id ? res.session : s)),
     });
@@ -400,7 +348,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     const res = await daemonClient.call<{
       settings: AppSettings;
       mcpStatuses?: McpServerStatus[];
-      sessions?: SessionRecord[];
     }>("settings.save", {
       settings,
       workspaceId: get().activeWorkspaceId ?? undefined,
@@ -408,7 +355,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     set({
       settings: res.settings,
       ...(res.mcpStatuses ? { mcpStatuses: res.mcpStatuses } : {}),
-      ...(res.sessions ? { sessions: res.sessions } : {}),
     });
   },
 
@@ -443,53 +389,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     await daemonClient.call("chat.abort", { sessionId });
   },
 
-  async compactNow() {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    await daemonClient.call("context.compactNow", { sessionId });
-  },
-
-  async clearStubCache() {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    await daemonClient.call("context.clearStubCache", { sessionId });
-  },
-
-  async runVerificationNow() {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    set({ dockOpen: true, dockTab: "verification" });
-    await daemonClient.call("verification.runNow", { sessionId });
-  },
-
-  async runReplayChecksNow() {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.run", {
-      sessionId,
-    });
-    set({ replayChecks: res.checks });
-  },
-
-  async removeReplayCheck(checkId) {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.remove", {
-      sessionId,
-      checkId,
-    });
-    set({ replayChecks: res.checks });
-  },
-
-  async clearReplayChecks() {
-    const sessionId = get().activeSessionId;
-    if (!sessionId) return;
-    const res = await daemonClient.call<{ checks: ReplayCheckOutcome[] }>("replay.clear", {
-      sessionId,
-    });
-    set({ replayChecks: res.checks });
-  },
-
   async respondApproval(approvalId, approved) {
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
@@ -507,6 +406,20 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
       set({ changedFiles: res.files });
     } catch {
       // Ignore if not a git repo
+    }
+  },
+
+  async refreshMedia() {
+    const workspaceId = get().activeWorkspaceId;
+    if (!workspaceId) return;
+    try {
+      const res = await daemonClient.call<{ media: WorkspaceMediaItem[] }>(
+        "workspaces.media",
+        { workspaceId, sessionId: get().activeSessionId ?? undefined },
+      );
+      set({ mediaFiles: res.media });
+    } catch {
+      // Ignore scan failures
     }
   },
 
@@ -533,7 +446,10 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
           statusText: ev.statusText ?? null,
           ...(ev.isRunning ? {} : { activeTools: [] }),
         });
-        if (!ev.isRunning) void get().refreshChangedFiles();
+        if (!ev.isRunning) {
+          void get().refreshChangedFiles();
+          void get().refreshMedia();
+        }
       }
       return;
     }
@@ -557,7 +473,6 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     switch (ev.type) {
       case "chat.delta": {
         if (pendingDeltaMsgId && pendingDeltaMsgId !== ev.messageId) {
-          // Flush previous message's buffered deltas before starting a new messageId
           const prevId = pendingDeltaMsgId;
           const prevText = pendingTextDelta;
           const prevThink = pendingThinkingDelta;
@@ -650,25 +565,8 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         set({ telemetry: ev.telemetry });
         break;
       }
-      case "context.event": {
-        set({ contextEvents: [...get().contextEvents, ev.event].slice(-100) });
-        break;
-      }
-      case "verification.state": {
-        const hadPreviews = (get().verificationState?.previews.length ?? 0) > 0;
-        const hasNewPreviews = ev.state.previews.length > 0;
-        set({
-          verificationState: ev.state,
-          ...(!hadPreviews && hasNewPreviews ? { dockOpen: true, dockTab: "previews" } : {}),
-        });
-        break;
-      }
       case "todos.updated": {
         set({ todos: ev.todos });
-        break;
-      }
-      case "replay.updated": {
-        set({ replayChecks: ev.checks });
         break;
       }
     }

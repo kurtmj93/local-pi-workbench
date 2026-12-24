@@ -1,10 +1,4 @@
-import type { ContextEventRecord, ContextPruningConfig, ContextTelemetrySnapshot } from "./context.js";
-import type {
-  ReplayCheckOutcome,
-  VerificationConfig,
-  VerificationRunState,
-  VerifierDetectionInfo,
-} from "./verification.js";
+import type { ContextTelemetrySnapshot } from "./context.js";
 
 export type ProviderKind = "openai-compatible" | "anthropic" | "openai" | "gemini";
 
@@ -24,7 +18,6 @@ export interface ProviderProfile {
   supportsImages: boolean;
   supportsReasoning: boolean;
   defaultThinking: ThinkingLevel;
-  defaultContextPreset: ContextPruningConfig["preset"];
 }
 
 export interface DiscoveredModel {
@@ -71,7 +64,6 @@ export interface WorkspaceRecord {
   path: string;
   createdAt: number;
   lastOpenedAt: number;
-  defaultVerification?: Partial<VerificationConfig>;
 }
 
 export interface SessionRecord {
@@ -81,8 +73,6 @@ export interface SessionRecord {
   profileId: string;
   thinkingLevel: ThinkingLevel;
   permissionMode: PermissionMode;
-  contextConfig: ContextPruningConfig;
-  verificationConfig: VerificationConfig;
   /** Optional isolated git worktree path if session was started in worktree mode. */
   worktreePath?: string;
   worktreeBranch?: string;
@@ -129,14 +119,6 @@ export interface ChatMessage {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
-  /** Optional tag for synthetic harness turns (repair, semantic review, compaction). */
-  harnessTag?:
-    | "repair"
-    | "rollback_notice"
-    | "semantic_review"
-    | "semantic_fix"
-    | "semantic_cleanup"
-    | "compaction";
   usage?: {
     input: number;
     output: number;
@@ -158,7 +140,6 @@ export interface PendingApproval {
 export interface AppSettings {
   profiles: ProviderProfile[];
   activeProfileId: string;
-  blenderPath: string;
   defaultPermissionMode: PermissionMode;
   mcpServers: McpServerConfig[];
 }
@@ -167,6 +148,16 @@ export interface ChangedFileItem {
   path: string;
   status: "added" | "modified" | "deleted" | "untracked";
   diff?: string;
+}
+
+export interface WorkspaceMediaItem {
+  /** Workspace-relative path using forward slashes. */
+  path: string;
+  name: string;
+  kind: "glb" | "image";
+  url: string;
+  mtimeMs: number;
+  size: number;
 }
 
 /** JSON-RPC request envelope (Client -> Daemon). */
@@ -224,16 +215,6 @@ export type DaemonEvent =
       telemetry: ContextTelemetrySnapshot;
     }
   | {
-      type: "context.event";
-      sessionId: string;
-      event: ContextEventRecord;
-    }
-  | {
-      type: "verification.state";
-      sessionId: string;
-      state: VerificationRunState;
-    }
-  | {
       type: "permission.request";
       approval: PendingApproval;
     }
@@ -247,11 +228,6 @@ export type DaemonEvent =
       type: "todos.updated";
       sessionId: string;
       todos: TodoItem[];
-    }
-  | {
-      type: "replay.updated";
-      sessionId: string;
-      checks: ReplayCheckOutcome[];
     };
 
 export interface SkillSummary {
@@ -265,13 +241,9 @@ export interface SessionDetailPayload {
   session: SessionRecord;
   messages: ChatMessage[];
   telemetry: ContextTelemetrySnapshot | null;
-  contextEvents: ContextEventRecord[];
-  verificationState: VerificationRunState;
-  detections: VerifierDetectionInfo[];
   todos: TodoItem[];
   pendingApprovals: PendingApproval[];
   projectInstructionSources: string[];
   skills: SkillSummary[];
   mcpStatuses: McpServerStatus[];
-  replayChecks: ReplayCheckOutcome[];
 }

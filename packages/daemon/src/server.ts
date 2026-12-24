@@ -1,26 +1,22 @@
 import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { promisify } from "node:util";
-import { CONTEXT_PRESETS, resolvePruningConfig } from "@pi-workbench/context-pruner";
 import type {
   AppSettings,
   ChangedFileItem,
   ChatImageAttachment,
-  ContextPruningConfig,
   DaemonEvent,
   PermissionMode,
   ProviderProfile,
   RpcRequest,
   RpcResponse,
   SessionDetailPayload,
-  SessionRecord,
   ThinkingLevel,
-  VerificationConfig,
+  WorkspaceMediaItem,
 } from "@pi-workbench/shared";
-import { createDefaultVerifierRegistry, detectBlenderExecutable } from "@pi-workbench/verifiers";
 import { WebSocketServer, type WebSocket } from "ws";
 import { SessionController } from "./agent-session.js";
 import { McpManager } from "./mcp-manager.js";
@@ -38,6 +34,18 @@ const STATIC_MIMES: Record<string, string> = {
   ".glb": "model/gltf-binary",
   ".gltf": "model/gltf+json",
 };
+
+const MEDIA_SKIP_DIRS = new Set([
+  ".git",
+  "node_modules",
+  "target",
+  "dist",
+  "build",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".next",
+]);
 
 export interface DaemonServerOptions {
   port: number;
@@ -81,9 +89,65 @@ async function listChangedFiles(workspaceDir: string): Promise<ChangedFileItem[]
   }
 }
 
+function scanWorkspaceMedia(
+  rootDir: string,
+  baseUrl: string,
+  workspaceId: string,
+  sessionId?: string,
+  maxItems = 60,
+): WorkspaceMediaItem[] {
+  const found: WorkspaceMediaItem[] = [];
+  const walk = (dir: string, depth: number) => {
+    if (depth > 5 || found.length >= 200) return;
+    let entries;
+    try {
+      entries = readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (!MEDIA_SKIP_DIRS.has(entry.name)) {
+          walk(path.join(dir, entry.name), depth + 1);
+        }
+        continue;
+      }
+      if (!entry.isFile()) continue;
+      const ext = path.extname(entry.name).toLowerCase();
+      if (!(ext in STATIC_MIMES)) continue;
+      const full = path.join(dir, entry.name);
+      let st;
+      try {
+        st = statSync(full);
+      } catch {
+        continue;
+      }
+      if (st.size === 0 || st.size > 150 * 1024 * 1024) continue;
+      const rel = path.relative(rootDir, full).replace(/\\/g, "/");
+      const kind: "glb" | "image" = ext === ".glb" || ext === ".gltf" ? "glb" : "image";
+      const qs = new URLSearchParams({
+        workspaceId,
+        ...(sessionId ? { sessionId } : {}),
+        path: rel,
+        t: String(Math.floor(st.mtimeMs)),
+      });
+      found.push({
+        path: rel,
+        name: entry.name,
+        kind,
+        url: `${baseUrl}/media?${qs.toString()}`,
+        mtimeMs: st.mtimeMs,
+        size: st.size,
+      });
+    }
+  };
+  walk(rootDir, 0);
+  found.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  return found.slice(0, maxItems);
+}
+
 export class WorkbenchDaemonServer {
   private readonly storage: WorkbenchStorage;
-  private readonly verifiers = createDefaultVerifierRegistry();
   private readonly mcpManager = new McpManager();
   private readonly controllers = new Map<string, SessionController>();
   private readonly clients = new Set<WebSocket>();
@@ -101,16 +165,21 @@ export class WorkbenchDaemonServer {
     return this.boundPort;
   }
 
+  private resolveEffectiveDir(workspaceId: string, sessionId?: string): string | null {
+    const ws = this.storage.getWorkspace(workspaceId);
+    if (!ws) return null;
+    const sess = sessionId ? this.storage.getSession(sessionId) : undefined;
+    return sess?.worktreePath || ws.path;
+  }
+
   private getController(sessionId: string): SessionController {
     let ctrl = this.controllers.get(sessionId);
     if (!ctrl) {
       ctrl = new SessionController({
         sessionId,
         storage: this.storage,
-        verifiers: this.verifiers,
         mcpManager: this.mcpManager,
         emit: (ev) => this.broadcast(ev),
-        previewBaseUrl: () => `http://127.0.0.1:${this.boundPort}`,
       });
       this.controllers.set(sessionId, ctrl);
     }
@@ -143,20 +212,33 @@ export class WorkbenchDaemonServer {
         return;
       }
 
-      const match = /^\/previews\/([^/]+)\/([^/]+)$/.exec(url.pathname);
-      if (match) {
-        const sessionId = decodeURIComponent(match[1]);
-        const fileName = path.basename(decodeURIComponent(match[2]));
-        const previewDir = this.storage.sessionPreviewDir(sessionId);
-        const full = path.join(previewDir, fileName);
-        if (!full.startsWith(previewDir) || !existsSync(full)) {
+      if (url.pathname === "/media") {
+        const workspaceId = url.searchParams.get("workspaceId") ?? "";
+        const sessionId = url.searchParams.get("sessionId") ?? undefined;
+        const relPath = url.searchParams.get("path") ?? "";
+        const rootDir = this.resolveEffectiveDir(workspaceId, sessionId);
+        if (!rootDir || !relPath) {
           res.writeHead(404);
           res.end("Not found");
           return;
         }
-        const ext = path.extname(fileName).toLowerCase();
+        const resolvedRoot = path.resolve(rootDir);
+        const full = path.resolve(resolvedRoot, relPath);
+        const prefix = resolvedRoot.endsWith(path.sep) ? resolvedRoot : resolvedRoot + path.sep;
+        if (!full.toLowerCase().startsWith(prefix.toLowerCase()) || !existsSync(full)) {
+          res.writeHead(404);
+          res.end("Not found");
+          return;
+        }
+        const ext = path.extname(full).toLowerCase();
+        const mime = STATIC_MIMES[ext];
+        if (!mime) {
+          res.writeHead(403);
+          res.end("Unsupported media type");
+          return;
+        }
         res.writeHead(200, {
-          "Content-Type": STATIC_MIMES[ext] ?? "application/octet-stream",
+          "Content-Type": mime,
           "Cache-Control": "no-store",
         });
         res.end(readFileSync(full));
@@ -238,44 +320,17 @@ export class WorkbenchDaemonServer {
               settings,
               workspaces,
               sessions,
-              presets: CONTEXT_PRESETS,
-              detectedBlenderPath: detectBlenderExecutable(),
               mcpStatuses,
-              plugins: this.verifiers.list().map((pl) => ({
-                id: pl.id,
-                label: pl.label,
-                description: pl.description,
-              })),
             },
           };
         }
 
         case "settings.save": {
           const saved = this.storage.saveSettings(p.settings as AppSettings);
-          // Sync existing non-custom sessions whose profile defaultContextPreset changed
-          const profileById = new Map(saved.profiles.map((pr) => [pr.id, pr]));
-          const sessions = this.storage.listSessions().map((sess) => {
-            const prof = profileById.get(sess.profileId);
-            if (
-              prof &&
-              prof.defaultContextPreset &&
-              prof.defaultContextPreset !== "custom" &&
-              sess.contextConfig.preset !== "custom" &&
-              sess.contextConfig.preset !== prof.defaultContextPreset
-            ) {
-              const nextPreset = prof.defaultContextPreset;
-              const updated: SessionRecord = {
-                ...sess,
-                contextConfig: resolvePruningConfig({
-                  ...CONTEXT_PRESETS[nextPreset],
-                  preset: nextPreset,
-                }),
-              };
-              return this.storage.saveSession(updated);
-            }
-            return sess;
-          });
-          const ws = typeof p.workspaceId === "string" ? this.storage.getWorkspace(p.workspaceId) : undefined;
+          const ws =
+            typeof p.workspaceId === "string"
+              ? this.storage.getWorkspace(p.workspaceId)
+              : undefined;
           const mcpStatuses = await this.mcpManager.syncServers(saved.mcpServers, ws?.path);
           for (const ctrl of this.controllers.values()) ctrl.refreshTools();
           return {
@@ -283,10 +338,6 @@ export class WorkbenchDaemonServer {
             result: {
               settings: saved,
               mcpStatuses,
-              sessions: sessions.map((s) => ({
-                ...s,
-                isRunning: this.controllers.get(s.id)?.isRunning() ?? false,
-              })),
             },
           };
         }
@@ -303,7 +354,10 @@ export class WorkbenchDaemonServer {
 
         case "mcp.reload": {
           const settings = this.storage.getSettings();
-          const ws = typeof p.workspaceId === "string" ? this.storage.getWorkspace(p.workspaceId) : undefined;
+          const ws =
+            typeof p.workspaceId === "string"
+              ? this.storage.getWorkspace(p.workspaceId)
+              : undefined;
           const mcpStatuses = await this.mcpManager.syncServers(settings.mcpServers, ws?.path);
           for (const ctrl of this.controllers.values()) ctrl.refreshTools();
           return { id: req.id, result: { mcpStatuses } };
@@ -314,10 +368,9 @@ export class WorkbenchDaemonServer {
             String(p.path ?? ""),
             typeof p.name === "string" ? p.name : undefined,
           );
-          const detections = await this.verifiers.detectAll(ws.path);
           const settings = this.storage.getSettings();
           const mcpStatuses = await this.mcpManager.syncServers(settings.mcpServers, ws.path);
-          return { id: req.id, result: { workspace: ws, detections, mcpStatuses } };
+          return { id: req.id, result: { workspace: ws, mcpStatuses } };
         }
 
         case "workspaces.remove": {
@@ -325,21 +378,23 @@ export class WorkbenchDaemonServer {
           return { id: req.id, result: { ok: true } };
         }
 
-        case "workspaces.detectVerifiers": {
-          const ws = this.storage.getWorkspace(String(p.workspaceId ?? ""));
-          if (!ws) throw new Error("Workspace not found");
-          const detections = await this.verifiers.detectAll(ws.path);
-          return { id: req.id, result: { detections } };
-        }
-
         case "workspaces.changedFiles": {
-          const ws = this.storage.getWorkspace(String(p.workspaceId ?? ""));
-          if (!ws) throw new Error("Workspace not found");
-          const sess =
-            typeof p.sessionId === "string" ? this.storage.getSession(p.sessionId) : undefined;
-          const dir = sess?.worktreePath || ws.path;
+          const workspaceId = String(p.workspaceId ?? "");
+          const sessionId = typeof p.sessionId === "string" ? p.sessionId : undefined;
+          const dir = this.resolveEffectiveDir(workspaceId, sessionId);
+          if (!dir) throw new Error("Workspace not found");
           const files = await listChangedFiles(dir);
           return { id: req.id, result: { files } };
+        }
+
+        case "workspaces.media": {
+          const workspaceId = String(p.workspaceId ?? "");
+          const sessionId = typeof p.sessionId === "string" ? p.sessionId : undefined;
+          const dir = this.resolveEffectiveDir(workspaceId, sessionId);
+          if (!dir) throw new Error("Workspace not found");
+          const baseUrl = `http://127.0.0.1:${this.boundPort}`;
+          const media = scanWorkspaceMedia(dir, baseUrl, workspaceId, sessionId);
+          return { id: req.id, result: { media } };
         }
 
         case "sessions.create": {
@@ -397,7 +452,6 @@ export class WorkbenchDaemonServer {
           const ws = this.storage.getWorkspace(session.workspaceId);
           const ctrl = this.getController(sessionId);
           const effectiveDir = session.worktreePath || ws?.path;
-          const detections = effectiveDir ? await this.verifiers.detectAll(effectiveDir) : [];
           const settings = this.storage.getSettings();
           const mcpStatuses = await this.mcpManager.syncServers(settings.mcpServers, effectiveDir);
           ctrl.refreshTools();
@@ -405,15 +459,11 @@ export class WorkbenchDaemonServer {
             session: { ...session, isRunning: ctrl.isRunning() },
             messages: this.storage.loadMessages(sessionId),
             telemetry: this.storage.loadTelemetry(sessionId),
-            contextEvents: this.storage.loadContextEvents(sessionId),
-            verificationState: this.storage.loadVerificationState(sessionId),
-            detections,
             todos: this.storage.loadTodos(sessionId),
             pendingApprovals: ctrl.getPendingApprovals(),
             projectInstructionSources: ctrl.getProjectInstructionSources(),
             skills: ctrl.getDiscoveredSkills(),
             mcpStatuses,
-            replayChecks: this.storage.loadReplayChecks(sessionId),
           };
           return { id: req.id, result: payload };
         }
@@ -422,7 +472,6 @@ export class WorkbenchDaemonServer {
           const sessionId = String(p.sessionId ?? "");
           const session = this.storage.getSession(sessionId);
           if (!session) throw new Error(`Session not found: ${sessionId}`);
-          const prevProfileId = session.profileId;
           if (typeof p.title === "string") session.title = p.title;
           if (typeof p.profileId === "string") session.profileId = p.profileId;
           if (typeof p.thinkingLevel === "string") {
@@ -430,42 +479,6 @@ export class WorkbenchDaemonServer {
           }
           if (typeof p.permissionMode === "string") {
             session.permissionMode = p.permissionMode as PermissionMode;
-          }
-          if (p.contextConfig && typeof p.contextConfig === "object") {
-            const patch = p.contextConfig as Partial<ContextPruningConfig>;
-            const nextPreset = patch.preset;
-            if (
-              nextPreset &&
-              nextPreset !== "custom" &&
-              nextPreset !== session.contextConfig.preset
-            ) {
-              // Switching to a named preset resets knobs cleanly to that preset's defaults
-              session.contextConfig = resolvePruningConfig({
-                ...CONTEXT_PRESETS[nextPreset],
-                preset: nextPreset,
-              });
-            } else {
-              session.contextConfig = resolvePruningConfig(patch);
-            }
-          } else if (
-            typeof p.profileId === "string" &&
-            p.profileId !== prevProfileId &&
-            session.contextConfig.preset !== "custom"
-          ) {
-            const settings = this.storage.getSettings();
-            const prof = settings.profiles.find((pr) => pr.id === p.profileId);
-            if (prof && prof.defaultContextPreset && prof.defaultContextPreset !== "custom") {
-              session.contextConfig = resolvePruningConfig({
-                ...CONTEXT_PRESETS[prof.defaultContextPreset],
-                preset: prof.defaultContextPreset,
-              });
-            }
-          }
-          if (p.verificationConfig && typeof p.verificationConfig === "object") {
-            session.verificationConfig = {
-              ...session.verificationConfig,
-              ...(p.verificationConfig as Partial<VerificationConfig>),
-            };
           }
           const saved = this.storage.saveSession(session);
           this.controllers.get(sessionId)?.refreshTools();
@@ -510,45 +523,6 @@ export class WorkbenchDaemonServer {
           const sessionId = String(p.sessionId ?? "");
           this.controllers.get(sessionId)?.abort();
           return { id: req.id, result: { ok: true } };
-        }
-
-        case "context.compactNow": {
-          const sessionId = String(p.sessionId ?? "");
-          const ctrl = this.getController(sessionId);
-          const ok = await ctrl.runCompaction(new AbortController().signal, "manual");
-          return { id: req.id, result: { ok } };
-        }
-
-        case "context.clearStubCache": {
-          const sessionId = String(p.sessionId ?? "");
-          this.getController(sessionId).clearStubCache();
-          return { id: req.id, result: { ok: true } };
-        }
-
-        case "verification.runNow": {
-          const sessionId = String(p.sessionId ?? "");
-          const ctrl = this.getController(sessionId);
-          void ctrl.runManualVerification().catch(() => undefined);
-          return { id: req.id, result: { started: true } };
-        }
-
-        case "replay.run": {
-          const sessionId = String(p.sessionId ?? "");
-          const checks = this.getController(sessionId).replayAllChecks();
-          return { id: req.id, result: { checks } };
-        }
-
-        case "replay.remove": {
-          const sessionId = String(p.sessionId ?? "");
-          const checkId = String(p.checkId ?? "");
-          const checks = this.getController(sessionId).removeReplayCheck(checkId);
-          return { id: req.id, result: { checks } };
-        }
-
-        case "replay.clear": {
-          const sessionId = String(p.sessionId ?? "");
-          const checks = this.getController(sessionId).clearReplayChecks();
-          return { id: req.id, result: { checks } };
         }
 
         case "permission.respond": {

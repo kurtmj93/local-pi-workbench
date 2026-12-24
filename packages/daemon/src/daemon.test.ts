@@ -1,9 +1,10 @@
-import { execFileSync } from "node:child_process";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
+import type { WorkspaceMediaItem } from "@pi-workbench/shared";
 import { parseTransientRetryDelayMs, toAgentMessages, toChatBlocks } from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
 import { loadProjectInstructions } from "./project-instructions.js";
@@ -24,14 +25,12 @@ test("applyLineRangeEdit replaces, inserts, appends at EOF, and guards invalid r
   assert.equal(replaced.updated, "a\nB\nC\nd\n");
   const inserted = applyLineRangeEdit(orig, 2, 1, "X");
   assert.equal(inserted.updated, "a\nX\nb\nc\nd\n");
-  // Pure EOF append works with both (total+1, total) and (total+1, total+1)
   const appended1 = applyLineRangeEdit(orig, 5, 4, "e");
   assert.equal(appended1.updated, "a\nb\nc\nd\ne\n");
   assert.equal(appended1.oldCount, 0);
   const appended2 = applyLineRangeEdit(orig, 5, 5, "e\nf");
   assert.equal(appended2.updated, "a\nb\nc\nd\ne\nf\n");
   assert.equal(appended2.oldCount, 0);
-  // Real out-of-range edits still throw
   assert.throws(() => applyLineRangeEdit(orig, 3, 5, "bad"), /out of range/);
   assert.throws(() => applyLineRangeEdit(orig, 5, 6, "bad"), /out of range/);
   assert.throws(() => applyLineRangeEdit(orig, 6, 6, "bad"), /out of range/);
@@ -56,8 +55,6 @@ test("checkWrittenSyntax catches invalid JSON and Python syntax", async () => {
     const pyErr = await checkWrittenSyntax(badPy, "def broken(:\n  pass\n");
     assert.ok(pyErr);
 
-    // Regression test: createWorkspaceExec must preserve double-quoted paths on Windows
-    // (previously `spawn("cmd.exe", ["/d", "/s", "/c", cmd])` without `shell: true` mangled quotes).
     const spacedDir = path.join(dir, "dir with spaces");
     mkdirSync(spacedDir, { recursive: true });
     const okPy = path.join(spacedDir, "ok_script.py");
@@ -71,10 +68,12 @@ test("checkWrittenSyntax catches invalid JSON and Python syntax", async () => {
   }
 });
 
-test("WorkbenchDaemonServer bootstraps, creates workspaces/sessions, and updates configs via RPC", async () => {
+test("WorkbenchDaemonServer bootstraps, discovers workspace 3D/image media, and serves safely", async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), "daemon-data-"));
   const wsDir = mkdtempSync(path.join(tmpdir(), "daemon-ws-"));
-  writeFileSync(path.join(wsDir, "package.json"), JSON.stringify({ name: "demo", scripts: { test: "echo ok" } }), "utf8");
+  mkdirSync(path.join(wsDir, "renders"), { recursive: true });
+  writeFileSync(path.join(wsDir, "renders", "hero.png"), Buffer.from([137, 80, 78, 71]));
+  writeFileSync(path.join(wsDir, "model.glb"), Buffer.from("glTF"));
 
   const daemon = new WorkbenchDaemonServer({ port: 0, dataDir, token: "secret-tok" });
   try {
@@ -83,12 +82,11 @@ test("WorkbenchDaemonServer bootstraps, creates workspaces/sessions, and updates
 
     const boot = await daemon.handleRpc({ id: "1", method: "app.bootstrap" });
     assert.equal(boot.error, undefined);
-    assert.ok(Array.isArray((boot.result as { plugins: unknown[] }).plugins));
 
     const wsRes = await daemon.handleRpc({
       id: "2",
       method: "workspaces.add",
-      params: { path: wsDir, name: "Demo SWE" },
+      params: { path: wsDir, name: "Demo 3D" },
     });
     const workspaceId = (wsRes.result as { workspace: { id: string } }).workspace.id;
 
@@ -102,25 +100,38 @@ test("WorkbenchDaemonServer bootstraps, creates workspaces/sessions, and updates
     const upd = await daemon.handleRpc({
       id: "4",
       method: "sessions.update",
-      params: {
-        sessionId,
-        permissionMode: "approve-writes-bash",
-        verificationConfig: {
-          deterministicAudit: true,
-          autoRepair: true,
-          maxRepairRounds: 2,
-          snapshotRollback: true,
-          semanticReview: true,
-          semanticReviewMode: "in_context",
-          pluginId: "swe",
-        },
-      },
+      params: { sessionId, permissionMode: "approve-writes-bash" },
     });
-    assert.equal((upd.result as { session: { permissionMode: string } }).session.permissionMode, "approve-writes-bash");
+    assert.equal(
+      (upd.result as { session: { permissionMode: string } }).session.permissionMode,
+      "approve-writes-bash",
+    );
+
+    const mediaRes = await daemon.handleRpc({
+      id: "5",
+      method: "workspaces.media",
+      params: { workspaceId, sessionId },
+    });
+    const media = (mediaRes.result as { media: WorkspaceMediaItem[] }).media;
+    assert.equal(media.length, 2);
+    const glb = media.find((m) => m.kind === "glb");
+    const img = media.find((m) => m.kind === "image");
+    assert.ok(glb && img);
+
+    const okResp = await fetch(glb.url);
+    assert.equal(okResp.status, 200);
+    assert.equal(okResp.headers.get("content-type"), "model/gltf-binary");
+
+    // Path traversal must be rejected
+    const badResp = await fetch(
+      `http://127.0.0.1:${port}/media?workspaceId=${encodeURIComponent(workspaceId)}&path=../secret.png`,
+    );
+    assert.equal(badResp.status, 404);
 
     const tools = createWorkbenchTools({ workspaceDir: wsDir });
     assert.ok(tools.some((t) => t.name === "edit_lines"));
     assert.ok(tools.some((t) => t.name === "todo_write"));
+    assert.equal(tools.some((t) => t.name === "check_contract"), false);
   } finally {
     await daemon.stop();
     rmSync(dataDir, { recursive: true, force: true });
@@ -214,7 +225,11 @@ test("discoverSkills scans .agents/skills and .pi/skills with workspace override
     assert.ok(blenderSkill);
     assert.equal(blenderSkill.source, "workspace");
     assert.equal(blenderSkill.description, "Multi-line Blender 4.5 asset pipeline instructions.");
-    assert.ok(blenderSkill.filePath.endsWith(path.join(".agents", "skills", "bionic-blender-pipeline", "SKILL.md")));
+    assert.ok(
+      blenderSkill.filePath.endsWith(
+        path.join(".agents", "skills", "bionic-blender-pipeline", "SKILL.md"),
+      ),
+    );
 
     const shared = skills.find((s) => s.name === "shared-skill");
     assert.ok(shared);
@@ -261,10 +276,8 @@ test("toChatBlocks and toAgentMessages preserve thinkingSignature across reloads
     supportsImages: true,
     supportsReasoning: true,
     defaultThinking: "medium" as const,
-    defaultContextPreset: "local-tight" as const,
   };
 
-  // Explicit signature round-trip + legacy openai-completions fallback when signature absent
   const restored = toAgentMessages(
     [
       {
@@ -285,14 +298,16 @@ test("toChatBlocks and toAgentMessages preserve thinkingSignature across reloads
   assert.equal(content[0].thinkingSignature, "reasoning");
   assert.equal(content[1].thinkingSignature, "reasoning_content");
 
-  // Never fabricate signatures on Anthropic/Gemini APIs
   const restoredAnthropic = toAgentMessages(
     [
       {
         id: "m2",
         role: "assistant",
         timestamp: 2,
-        content: [{ type: "thinking", thinking: "unsigned" }, { type: "text", text: "ok" }],
+        content: [
+          { type: "thinking", thinking: "unsigned" },
+          { type: "text", text: "ok" },
+        ],
       },
     ],
     { ...dummyProfile, kind: "anthropic" },
@@ -310,7 +325,10 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
   const daemon = new WorkbenchDaemonServer({ port: 0, dataDir });
   try {
     execFileSync("git", ["init"], { cwd: repoDir, windowsHide: true });
-    execFileSync("git", ["config", "user.email", "t@example.com"], { cwd: repoDir, windowsHide: true });
+    execFileSync("git", ["config", "user.email", "t@example.com"], {
+      cwd: repoDir,
+      windowsHide: true,
+    });
     execFileSync("git", ["config", "user.name", "Test"], { cwd: repoDir, windowsHide: true });
     writeFileSync(path.join(repoDir, "README.md"), "# Hello\n", "utf8");
     execFileSync("git", ["add", "README.md"], { cwd: repoDir, windowsHide: true });
@@ -322,12 +340,16 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
     await removeSessionWorktree({ repoDir, worktreePath: wt.worktreePath, branch: wt.branch });
     assert.equal(existsSync(wt.worktreePath), false);
 
-    const wsRes = await daemon.handleRpc({ id: "w1", method: "workspaces.add", params: { path: repoDir } });
+    const wsRes = await daemon.handleRpc({
+      id: "w1",
+      method: "workspaces.add",
+      params: { path: repoDir },
+    });
     const wsId = (wsRes.result as { workspace: { id: string } }).workspace.id;
     const sRes = await daemon.handleRpc({
       id: "s1",
       method: "sessions.create",
-      params: { workspaceId: wsId, title: "Blender Chair Audit" },
+      params: { workspaceId: wsId, title: "Blender Chair Build" },
     });
     const sessId = (sRes.result as { session: { id: string } }).session.id;
 
@@ -350,34 +372,9 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
 
     const tools = createWorkbenchTools({
       workspaceDir: repoDir,
-      checkContract: async () => "ok PASS",
       inspectSubagent: async () => "summary",
     });
-    assert.ok(tools.some((t) => t.name === "check_contract"));
     assert.ok(tools.some((t) => t.name === "inspect_subagent"));
-
-    // Verify replay RPC lifecycle via daemon
-    writeFileSync(path.join(repoDir, "out.json"), JSON.stringify({ count: 5, limit: 10 }), "utf8");
-    const detail1 = await daemon.handleRpc({
-      id: "d1",
-      method: "sessions.get",
-      params: { sessionId: sessId },
-    });
-    assert.deepEqual((detail1.result as { replayChecks: unknown[] }).replayChecks, []);
-
-    const rerun = await daemon.handleRpc({
-      id: "rr1",
-      method: "replay.run",
-      params: { sessionId: sessId },
-    });
-    assert.deepEqual((rerun.result as { checks: unknown[] }).checks, []);
-
-    const clr = await daemon.handleRpc({
-      id: "rc1",
-      method: "replay.clear",
-      params: { sessionId: sessId },
-    });
-    assert.deepEqual((clr.result as { checks: unknown[] }).checks, []);
   } finally {
     await daemon.stop();
     rmSync(dataDir, { recursive: true, force: true });

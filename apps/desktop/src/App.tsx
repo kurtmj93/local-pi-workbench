@@ -5,7 +5,6 @@ import { Composer } from "./components/Composer";
 import { ContextMeter } from "./components/ContextMeter";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
-import { VerificationStrip } from "./components/VerificationStrip";
 import { WorkbenchDock } from "./components/WorkbenchDock";
 import { useWorkbenchStore } from "./store/workbench-store";
 
@@ -160,7 +159,6 @@ export function App() {
         ) : (
           <>
             <ChatPane />
-            <VerificationStrip />
             <Composer />
           </>
         )}

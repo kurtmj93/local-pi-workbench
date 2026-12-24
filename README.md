@@ -1,20 +1,20 @@
 # Local Pi Workbench
 
-Lightweight **Tauri 2.0 + Node/Pi + React** desktop workbench combining:
-1. **KV-cache-preserving context management** (`packages/context-pruner`): batched tool-output stubbing, image aging, provider-safe unsigned `<thinking>` pruning (with 12+ turn defaults and automatic preservation of vision-turn thinking), persisted `stub-cache.json`, warm compaction (KV prefix reuse + deterministic `text-checkpoint`), and live payload telemetry.
-2. **Toggleable, plugin-based asymmetric verification & file-backed Contract Replay** (`packages/verification-engine`, `packages/verifiers`): deterministic domain audit + `check_contract` declarative file-backed regression checks (unit-checked AST math, sweeps, ID-set parity, field/enum checks, strict JSON, and explicit task contracts replayed automatically on every audit pass) → bounded warm-cache auto-repair with snapshot & regression rollback → optional read-only Semantic Self-Review with 1 cleanup round before rollback.
-3. **Built-in Verifier Plugins, MCP & Progressive-Disclosure Skills**:
-   - **Software Engineering (`swe`)**: auto-detects Node/TS, Rust, Python, Go; runs build / typecheck / lint / tests with Git temp-index snapshot/rollback (never touches your real `git stash` or commit history).
-   - **3D Blender (`blender`)**: headless `py_compile` + `blender --background --python` smoke-exec, deterministic `bmesh`/BVH geometry/clash/ground/UV/camera auditor (`audit_bpy.py`), multi-view studio PNG renders fed into the image-aging visual loop, plus `.glb` export rendered in an interactive **Three.js OrbitControls** viewport.
-   - **Custom (`custom`)**: workspace `.pi/verifier.json` or GUI shell checks (exit code or JSON findings) + custom semantic rubric.
+Lightweight **Tauri 2.0 + Node/Pi + React** desktop agent workbench built for local and cloud models:
+
+- **Pure append-only KV history** — zero mid-history pruning, stubbing, or hidden outer-loop prompt mutations, with a lightweight header token & KV cache hit-rate pill.
+- **Core engineering tools** — `read` (text + images), `write`, `edit`, `edit_lines`, `grep`, head/tail-capped `bash`, `todo_write`, and read-only `inspect_subagent`, with a simple per-session `Auto-Approve` toggle.
+- **Standard project & ecosystem conventions** — automatic `AGENTS.md` / `CLAUDE.md` loading, progressive-disclosure Agent Skills (`.agents/skills`, `.pi/skills`), and global/workspace MCP servers (`.pi/mcp.json`, `.mcp.json`, `.agents/servers/*.json`).
+- **Interactive 3D & Media Dock** — automatically discovers `.glb` / `.gltf` models (rendered in an interactive Three.js OrbitControls viewport) and `.png` / `.jpg` / `.webp` renders directly in your workspace, alongside a git changed-files diff tab.
+- **Multi-session ergonomics** — 60fps streaming, non-fighting smart scroll, rich Markdown + LaTeX + Mermaid, image paste/drop, session branching/forking, full-text search, and optional git worktree isolation.
 
 ## Quick Start
 
 ```powershell
-# 1. Install all workspace dependencies
+# 1. Install workspace dependencies
 npm install
 
-# 2. Build all packages + frontend and run all unit tests
+# 2. Build all packages + frontend and run unit tests
 npm run build
 npm test
 

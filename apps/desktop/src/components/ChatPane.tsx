@@ -139,15 +139,6 @@ const ToolResultRow = memo(function ToolResultRow({ msg }: { msg: ChatMessage })
   );
 });
 
-const HARNESS_BADGES: Record<NonNullable<ChatMessage["harnessTag"]>, string> = {
-  repair: "AUTO-REPAIR",
-  rollback_notice: "ROLLBACK",
-  semantic_review: "SEMANTIC REVIEW",
-  semantic_fix: "SEMANTIC FIX",
-  semantic_cleanup: "CLEANUP PASS",
-  compaction: "COMPACTION",
-};
-
 const MessageRow = memo(function MessageRow({
   msg,
   isRunning,
@@ -166,7 +157,7 @@ const MessageRow = memo(function MessageRow({
     return (
       <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
         <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-400">
-          {msg.harnessTag ? HARNESS_BADGES[msg.harnessTag] : "SYSTEM"}
+          SYSTEM
         </div>
         <MarkdownView content={text} />
       </div>
@@ -189,9 +180,7 @@ const MessageRow = memo(function MessageRow({
     <div
       className={`group rounded-xl border p-3.5 ${
         isUser
-          ? msg.harnessTag
-            ? "border-emerald-500/30 bg-emerald-950/20"
-            : "border-zinc-700/80 bg-zinc-800/60"
+          ? "border-zinc-700/80 bg-zinc-800/60"
           : "border-zinc-800/90 bg-zinc-900/70"
       }`}
     >
@@ -203,11 +192,6 @@ const MessageRow = memo(function MessageRow({
             <Bot className="h-3.5 w-3.5 text-emerald-400" />
           )}
           <span className="text-zinc-200">{isUser ? "User" : "Assistant"}</span>
-          {msg.harnessTag && (
-            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300">
-              {HARNESS_BADGES[msg.harnessTag]}
-            </span>
-          )}
         </div>
         <div className="flex items-center gap-2">
           {msg.usage && msg.usage.input + msg.usage.output > 0 && (
@@ -412,10 +396,9 @@ export function ChatPane() {
               </div>
               <h2 className="text-base font-semibold text-zinc-100">Local Pi Workbench</h2>
               <p className="mx-auto mt-1.5 max-w-md text-xs leading-relaxed text-zinc-400">
-                KV-cache-preserving context pruning + toggleable asymmetric verification for
-                Software Engineering and 3D Blender (bpy). Paste or drop reference images directly
-                into the composer, or configure MCP servers (Playwright, Chrome DevTools) in
-                Settings.
+                Lightweight Tauri agent workbench for local and cloud models with pure append-only
+                KV history, AGENTS.md &amp; Skills loading, MCP servers, and an interactive Three.js
+                3D/render dock. Paste or drop reference images directly into the composer.
               </p>
             </div>
           )}

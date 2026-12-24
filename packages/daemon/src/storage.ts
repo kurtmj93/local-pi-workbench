@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
-  copyFileSync,
   existsSync,
   mkdirSync,
   readFileSync,
@@ -9,68 +8,31 @@ import {
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
-import {
-  CONTEXT_PRESETS,
-  defaultPresetForModel,
-  resolvePruningConfig,
-} from "@pi-workbench/context-pruner";
 import type {
   AppSettings,
   ChatMessage,
-  ContextEventRecord,
   ContextTelemetrySnapshot,
   ProviderProfile,
-  ReplayCheckOutcome,
   SessionRecord,
   SessionSearchHit,
   TodoItem,
-  VerificationConfig,
-  VerificationRunState,
   WorkspaceRecord,
 } from "@pi-workbench/shared";
-import { createInitialVerificationState } from "@pi-workbench/verification-engine";
-import { detectBlenderExecutable } from "@pi-workbench/verifiers";
-
-export function defaultVerificationConfig(): VerificationConfig {
-  return {
-    deterministicAudit: false,
-    pluginId: "auto",
-    autoRepair: true,
-    maxRepairRounds: 3,
-    snapshotRollback: true,
-    contractReplay: true,
-    semanticReview: false,
-    semanticReviewMode: "in_context",
-    swe: {},
-    blender: {
-      renderPreviews: true,
-      exportGlb: true,
-      groundTolerance: 0.01,
-      clashTolerance: 0.002,
-      renderEngine: "BLENDER_WORKBENCH",
-      resolution: 768,
-    },
-    custom: {
-      checks: [],
-    },
-  };
-}
 
 export function defaultProfiles(): ProviderProfile[] {
   return [
     {
       id: "local-llamacpp",
-      name: "Local llama.cpp (128K)",
+      name: "Local llama.cpp (160K)",
       kind: "openai-compatible",
       baseUrl: "http://127.0.0.1:8080/v1",
       apiKey: "local",
       modelId: "local-model",
-      contextWindow: 131_072,
+      contextWindow: 163_840,
       maxTokens: 16_384,
       supportsImages: true,
       supportsReasoning: true,
-      defaultThinking: "medium",
-      defaultContextPreset: "local-tight",
+      defaultThinking: "high",
     },
     {
       id: "local-vllm",
@@ -83,8 +45,7 @@ export function defaultProfiles(): ProviderProfile[] {
       maxTokens: 16_384,
       supportsImages: true,
       supportsReasoning: true,
-      defaultThinking: "medium",
-      defaultContextPreset: "local-large",
+      defaultThinking: "high",
     },
     {
       id: "anthropic-claude",
@@ -98,7 +59,6 @@ export function defaultProfiles(): ProviderProfile[] {
       supportsImages: true,
       supportsReasoning: true,
       defaultThinking: "high",
-      defaultContextPreset: "cloud",
     },
     {
       id: "openai-gpt",
@@ -112,7 +72,6 @@ export function defaultProfiles(): ProviderProfile[] {
       supportsImages: true,
       supportsReasoning: true,
       defaultThinking: "medium",
-      defaultContextPreset: "cloud",
     },
     {
       id: "google-gemini",
@@ -126,7 +85,6 @@ export function defaultProfiles(): ProviderProfile[] {
       supportsImages: true,
       supportsReasoning: true,
       defaultThinking: "high",
-      defaultContextPreset: "cloud",
     },
   ];
 }
@@ -143,6 +101,38 @@ function readJson<T>(filePath: string, fallback: T): T {
 function writeJson(filePath: string, value: unknown): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   writeFileSync(filePath, JSON.stringify(value, null, 2), "utf8");
+}
+
+function sanitizeProfile(raw: ProviderProfile): ProviderProfile {
+  return {
+    id: raw.id,
+    name: raw.name,
+    kind: raw.kind,
+    baseUrl: raw.baseUrl,
+    apiKey: raw.apiKey,
+    modelId: raw.modelId,
+    contextWindow: raw.contextWindow,
+    maxTokens: raw.maxTokens,
+    supportsImages: raw.supportsImages,
+    supportsReasoning: raw.supportsReasoning,
+    defaultThinking: raw.defaultThinking,
+  };
+}
+
+function sanitizeSession(raw: SessionRecord): SessionRecord {
+  return {
+    id: raw.id,
+    workspaceId: raw.workspaceId,
+    title: raw.title,
+    profileId: raw.profileId,
+    thinkingLevel: raw.thinkingLevel,
+    permissionMode: raw.permissionMode ?? "auto-approve",
+    ...(raw.worktreePath ? { worktreePath: raw.worktreePath } : {}),
+    ...(raw.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
+    ...(raw.forkedFromSessionId ? { forkedFromSessionId: raw.forkedFromSessionId } : {}),
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
 }
 
 export class WorkbenchStorage {
@@ -164,29 +154,43 @@ export class WorkbenchStorage {
     const fallback: AppSettings = {
       profiles,
       activeProfileId: profiles[0].id,
-      blenderPath: detectBlenderExecutable() ?? "",
       defaultPermissionMode: "auto-approve",
       mcpServers: [],
     };
     const loaded = readJson<Partial<AppSettings>>(this.settingsPath, fallback);
+    const loadedProfiles =
+      Array.isArray(loaded.profiles) && loaded.profiles.length > 0
+        ? loaded.profiles.map(sanitizeProfile)
+        : profiles;
     return {
-      profiles: Array.isArray(loaded.profiles) && loaded.profiles.length > 0 ? loaded.profiles : profiles,
-      activeProfileId: loaded.activeProfileId ?? profiles[0].id,
-      blenderPath: loaded.blenderPath ?? fallback.blenderPath,
+      profiles: loadedProfiles,
+      activeProfileId: loaded.activeProfileId ?? loadedProfiles[0].id,
       defaultPermissionMode: loaded.defaultPermissionMode ?? "auto-approve",
       mcpServers: Array.isArray(loaded.mcpServers) ? loaded.mcpServers : [],
     };
   }
 
   saveSettings(settings: AppSettings): AppSettings {
-    writeJson(this.settingsPath, settings);
-    return settings;
+    const clean: AppSettings = {
+      profiles: settings.profiles.map(sanitizeProfile),
+      activeProfileId: settings.activeProfileId,
+      defaultPermissionMode: settings.defaultPermissionMode ?? "auto-approve",
+      mcpServers: Array.isArray(settings.mcpServers) ? settings.mcpServers : [],
+    };
+    writeJson(this.settingsPath, clean);
+    return clean;
   }
 
   listWorkspaces(): WorkspaceRecord[] {
-    return readJson<WorkspaceRecord[]>(this.workspacesPath, []).sort(
-      (a, b) => b.lastOpenedAt - a.lastOpenedAt,
-    );
+    return readJson<WorkspaceRecord[]>(this.workspacesPath, [])
+      .map((w) => ({
+        id: w.id,
+        name: w.name,
+        path: w.path,
+        createdAt: w.createdAt,
+        lastOpenedAt: w.lastOpenedAt,
+      }))
+      .sort((a, b) => b.lastOpenedAt - a.lastOpenedAt);
   }
 
   getWorkspace(id: string): WorkspaceRecord | undefined {
@@ -226,19 +230,9 @@ export class WorkbenchStorage {
     return dir;
   }
 
-  sessionPreviewDir(sessionId: string): string {
-    const dir = path.join(this.sessionDir(sessionId), "previews");
-    mkdirSync(dir, { recursive: true });
-    return dir;
-  }
-
-  sessionStubCachePath(sessionId: string): string {
-    return path.join(this.sessionDir(sessionId), "stub-cache.json");
-  }
-
   listSessions(workspaceId?: string): SessionRecord[] {
     const indexPath = path.join(this.sessionsRoot, "index.json");
-    const all = readJson<SessionRecord[]>(indexPath, []);
+    const all = readJson<SessionRecord[]>(indexPath, []).map(sanitizeSession);
     const filtered = workspaceId ? all.filter((s) => s.workspaceId === workspaceId) : all;
     return filtered.sort((a, b) => b.updatedAt - a.updatedAt);
   }
@@ -262,21 +256,6 @@ export class WorkbenchStorage {
     const profile =
       settings.profiles.find((p) => p.id === (opts?.profileId ?? settings.activeProfileId)) ??
       settings.profiles[0];
-    const preset = profile.defaultContextPreset ?? defaultPresetForModel(profile.kind, profile.contextWindow);
-    const contextConfig = resolvePruningConfig({
-      ...CONTEXT_PRESETS[preset === "custom" ? "local-tight" : preset],
-      preset,
-    });
-    const workspace = this.getWorkspace(workspaceId);
-    const verificationConfig: VerificationConfig = {
-      ...defaultVerificationConfig(),
-      ...(workspace?.defaultVerification ?? {}),
-      blender: {
-        ...defaultVerificationConfig().blender,
-        ...(settings.blenderPath ? { blenderPath: settings.blenderPath } : {}),
-        ...(workspace?.defaultVerification?.blender ?? {}),
-      },
-    };
     const now = Date.now();
     const session: SessionRecord = {
       id: opts?.id ?? randomUUID(),
@@ -285,8 +264,6 @@ export class WorkbenchStorage {
       profileId: profile.id,
       thinkingLevel: profile.defaultThinking,
       permissionMode: settings.defaultPermissionMode,
-      contextConfig,
-      verificationConfig,
       ...(opts?.worktreePath ? { worktreePath: opts.worktreePath } : {}),
       ...(opts?.worktreeBranch ? { worktreeBranch: opts.worktreeBranch } : {}),
       ...(opts?.forkedFromSessionId ? { forkedFromSessionId: opts.forkedFromSessionId } : {}),
@@ -306,11 +283,10 @@ export class WorkbenchStorage {
     if (!source) throw new Error(`Session not found: ${sourceSessionId}`);
     const now = Date.now();
     const forked: SessionRecord = {
-      ...structuredClone(source),
+      ...sanitizeSession(source),
       id: randomUUID(),
       title: opts?.title?.trim() || `${source.title} (branch)`,
       forkedFromSessionId: source.id,
-      // Do not share another session's worktree directory on fork
       worktreePath: undefined,
       worktreeBranch: undefined,
       createdAt: now,
@@ -334,21 +310,9 @@ export class WorkbenchStorage {
       );
     }
 
-    const srcStub = this.sessionStubCachePath(sourceSessionId);
-    if (existsSync(srcStub)) {
-      try {
-        copyFileSync(srcStub, this.sessionStubCachePath(forked.id));
-      } catch {
-        // Non-fatal.
-      }
-    }
     const srcTodos = this.loadTodos(sourceSessionId);
     if (srcTodos.length > 0) {
       this.saveTodos(forked.id, srcTodos);
-    }
-    const srcReplay = this.loadReplayChecks(sourceSessionId);
-    if (srcReplay.length > 0) {
-      this.saveReplayChecks(forked.id, srcReplay);
     }
     return forked;
   }
@@ -404,13 +368,14 @@ export class WorkbenchStorage {
 
   saveSession(session: SessionRecord): SessionRecord {
     const indexPath = path.join(this.sessionsRoot, "index.json");
-    const all = readJson<SessionRecord[]>(indexPath, []);
-    const idx = all.findIndex((s) => s.id === session.id);
-    session.updatedAt = Date.now();
-    if (idx >= 0) all[idx] = session;
-    else all.unshift(session);
+    const all = readJson<SessionRecord[]>(indexPath, []).map(sanitizeSession);
+    const clean = sanitizeSession(session);
+    clean.updatedAt = Date.now();
+    const idx = all.findIndex((s) => s.id === clean.id);
+    if (idx >= 0) all[idx] = clean;
+    else all.unshift(clean);
     writeJson(indexPath, all);
-    return session;
+    return clean;
   }
 
   deleteSession(sessionId: string): void {
@@ -452,17 +417,6 @@ export class WorkbenchStorage {
     writeJson(path.join(this.sessionDir(sessionId), "todos.json"), todos);
   }
 
-  loadReplayChecks(sessionId: string): ReplayCheckOutcome[] {
-    return readJson<ReplayCheckOutcome[]>(
-      path.join(this.sessionDir(sessionId), "replay-checks.json"),
-      [],
-    );
-  }
-
-  saveReplayChecks(sessionId: string, checks: ReplayCheckOutcome[]): void {
-    writeJson(path.join(this.sessionDir(sessionId), "replay-checks.json"), checks);
-  }
-
   loadTelemetry(sessionId: string): ContextTelemetrySnapshot | null {
     return readJson<ContextTelemetrySnapshot | null>(
       path.join(this.sessionDir(sessionId), "telemetry.json"),
@@ -472,34 +426,5 @@ export class WorkbenchStorage {
 
   saveTelemetry(sessionId: string, snapshot: ContextTelemetrySnapshot): void {
     writeJson(path.join(this.sessionDir(sessionId), "telemetry.json"), snapshot);
-  }
-
-  loadContextEvents(sessionId: string): ContextEventRecord[] {
-    return readJson<ContextEventRecord[]>(
-      path.join(this.sessionDir(sessionId), "context-events.json"),
-      [],
-    );
-  }
-
-  appendContextEvent(sessionId: string, event: ContextEventRecord): void {
-    const list = this.loadContextEvents(sessionId);
-    list.push(event);
-    writeJson(path.join(this.sessionDir(sessionId), "context-events.json"), list.slice(-100));
-  }
-
-  loadVerificationState(sessionId: string): VerificationRunState {
-    return readJson<VerificationRunState>(
-      path.join(this.sessionDir(sessionId), "verification.json"),
-      createInitialVerificationState(),
-    );
-  }
-
-  saveVerificationState(sessionId: string, state: VerificationRunState): void {
-    // Strip inline base64 images when persisting verification.json to keep disk light
-    const compact: VerificationRunState = {
-      ...state,
-      previews: state.previews.map(({ dataBase64: _b64, ...rest }) => rest),
-    };
-    writeJson(path.join(this.sessionDir(sessionId), "verification.json"), compact);
   }
 }

@@ -4,8 +4,18 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { TodoItem } from "@pi-workbench/shared";
-import type { ExecFn, ExecResult } from "@pi-workbench/verification-engine";
 import { Type } from "typebox";
+
+export interface ExecResult {
+  exitCode: number;
+  output: string;
+  timedOut: boolean;
+}
+
+export type ExecFn = (
+  command: string,
+  opts?: { cwd?: string; timeoutMs?: number; signal?: AbortSignal },
+) => Promise<ExecResult>;
 
 const execFileAsync = promisify(execFile);
 
@@ -309,7 +319,6 @@ export interface WorkbenchToolsOptions {
   readOnly?: boolean;
   onFileTouched?: (filePath: string) => void;
   onTodosUpdated?: (todos: TodoItem[]) => void;
-  checkContract?: (checksJson: string) => Promise<string>;
   inspectSubagent?: (
     task: string,
     paths?: string[],
@@ -570,33 +579,6 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
     bashTool,
     todoTool,
   ];
-
-  if (opts.checkContract) {
-    const runContract = opts.checkContract;
-    tools.push({
-      name: "check_contract",
-      label: "Check Calculations & IDs",
-      description:
-        "Run a JSON array of declarative, file-backed checks against saved files (.json, .csv, .xlsx, or archive.zip::member). Same id replaces a check. " +
-        "Cleanly evaluated file-backed checks register into session replay and automatically re-verify after edits. Each object needs id, source (clause/spec/metric), and inputs (named numbers, lists, or file references). " +
-        'Example: [{"id":"load","source":"spec p2","inputs":{"x":{"file":"out.json","path":["metrics","power_kw"],"unit":"kW"},"y":1000},"lhs":"x*1.1","op":"<=","rhs":"y","sweep":{"y":[900,1000]}}]. ' +
-        "CSV/XLSX column vectors compare rowwise; optional reduce (min/max/sum) on a reference. JSON references use path as array of keys/indices, optional keys:true or column for records. " +
-        "Supports + - * / ** abs min max, op <= >= ==, optional absolute tolerance in rhs units, and scalar sweep. " +
-        'Instead of lhs/op/rhs use "ids":["actual","expected"] for unique ID-set equality, or "field":"x","type":"string","enum":["A","B"].',
-      parameters: Type.Object({
-        checks: Type.String({
-          description: "Strict JSON array string of 1 to 12 declarative check objects.",
-        }),
-      }),
-      execute: async (_id, params: { checks: string }) => {
-        const text = await runContract(params.checks);
-        return {
-          content: [{ type: "text", text }],
-          details: { contractReplay: true },
-        };
-      },
-    });
-  }
 
   if (opts.inspectSubagent) {
     const runSubagent = opts.inspectSubagent;
