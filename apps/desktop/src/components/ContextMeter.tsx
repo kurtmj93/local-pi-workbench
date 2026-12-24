@@ -1,5 +1,5 @@
 import { Activity } from "lucide-react";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useWorkbenchStore } from "../store/workbench-store";
 
 function fmtK(n: number): string {
@@ -10,7 +10,34 @@ function fmtK(n: number): string {
 
 export function ContextMeter() {
   const [open, setOpen] = useState(false);
-  const { sessions, activeSessionId, settings, telemetry } = useWorkbenchStore();
+  const { sessions, activeSessionId, settings, telemetry, messages } = useWorkbenchStore();
+
+  const sessionStats = useMemo(() => {
+    let totalInput = 0;
+    let totalCacheRead = 0;
+    let totalOutput = 0;
+    let turns = 0;
+    for (const m of messages) {
+      if (m.role !== "assistant" || !m.usage) continue;
+      const turnInput =
+        (m.usage.input ?? 0) + (m.usage.cacheRead ?? 0) + (m.usage.cacheWrite ?? 0);
+      if (turnInput <= 0 && (m.usage.output ?? 0) <= 0) continue;
+      turns += 1;
+      totalInput += turnInput;
+      totalCacheRead += m.usage.cacheRead ?? 0;
+      totalOutput += m.usage.output ?? 0;
+    }
+    const kvRate =
+      totalInput > 0 ? Math.round((totalCacheRead / totalInput) * 1000) / 10 : null;
+    return {
+      turns,
+      totalInput,
+      totalCacheRead,
+      totalUncached: Math.max(0, totalInput - totalCacheRead),
+      totalOutput,
+      kvRate,
+    };
+  }, [messages]);
 
   const session = sessions.find((s) => s.id === activeSessionId);
   if (!session) return null;
@@ -19,7 +46,7 @@ export function ContextMeter() {
   const ctxWindow = telemetry?.contextWindow ?? profile?.contextWindow ?? 163_840;
   const usedTokens = telemetry?.lastInputTokens || telemetry?.estimatedTokens || 0;
   const usedPct = Math.min(100, Math.round((usedTokens / Math.max(1, ctxWindow)) * 100));
-  const kvRate = telemetry?.kvCacheHitRate;
+  const kvRate = sessionStats.kvRate;
 
   const tone =
     usedPct >= 85
@@ -34,13 +61,13 @@ export function ContextMeter() {
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={`flex items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition hover:brightness-110 ${tone}`}
-        title="Context usage & KV cache hit rate"
+        title="Current context usage & cumulative session KV cache hit rate"
       >
         <Activity className="h-3.5 w-3.5" />
         <span className="font-mono font-semibold">
           {fmtK(usedTokens)} / {fmtK(ctxWindow)} ({usedPct}%)
         </span>
-        {kvRate !== null && kvRate !== undefined && (
+        {kvRate !== null && (
           <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
             KV {kvRate}%
           </span>
@@ -48,28 +75,34 @@ export function ContextMeter() {
       </button>
 
       {open && (
-        <div className="absolute right-0 top-10 z-50 w-72 rounded-xl border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-2xl">
+        <div className="absolute right-0 top-10 z-50 w-76 rounded-xl border border-zinc-700 bg-zinc-900 p-3 text-xs shadow-2xl">
           <div className="mb-2 font-semibold text-zinc-100">Session Telemetry</div>
           <div className="space-y-1.5 font-mono text-[11px] text-zinc-300">
             <div className="flex justify-between">
-              <span className="text-zinc-400">Input tokens:</span>
-              <span>{(telemetry?.lastInputTokens ?? 0).toLocaleString()}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-zinc-400">KV cache read:</span>
-              <span className="text-emerald-300">
-                {(telemetry?.lastCacheReadTokens ?? 0).toLocaleString()}
-                {kvRate !== null && kvRate !== undefined ? ` (${kvRate}%)` : ""}
+              <span className="text-zinc-400">Current context:</span>
+              <span>
+                {usedTokens.toLocaleString()} / {ctxWindow.toLocaleString()}
               </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Last output:</span>
-              <span>{(telemetry?.lastOutputTokens ?? 0).toLocaleString()}</span>
+              <span className="text-zinc-400">Session KV hit:</span>
+              <span className="text-emerald-300">
+                {kvRate !== null ? `${kvRate}%` : "—"} ({fmtK(sessionStats.totalCacheRead)} /{" "}
+                {fmtK(sessionStats.totalInput)})
+              </span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Messages / chars:</span>
+              <span className="text-zinc-400">Uncached prefill:</span>
+              <span>{fmtK(sessionStats.totalUncached)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-400">Total output:</span>
+              <span>{fmtK(sessionStats.totalOutput)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-400">Turns / messages:</span>
               <span>
-                {telemetry?.messageCount ?? 0} / {fmtK(telemetry?.totalChars ?? 0)}
+                {sessionStats.turns} / {messages.length}
               </span>
             </div>
           </div>
