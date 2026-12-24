@@ -61,6 +61,11 @@ export function buildPiModelBinding(profile: ProviderProfile): {
     provider: providerId,
     baseUrl,
     reasoning: profile.supportsReasoning,
+    // Opt into native `xhigh` reasoning_effort on OpenAI-compatible/OpenAI endpoints
+    // (pi-ai otherwise clamps `xhigh` down to `high` when thinkingLevelMap.xhigh is undefined).
+    ...(profile.supportsReasoning && api === "openai-completions"
+      ? { thinkingLevelMap: { xhigh: "xhigh" } }
+      : {}),
     input: inputModalities,
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: Math.max(4096, profile.contextWindow || 131_072),

@@ -5,8 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { WorkspaceMediaItem } from "@pi-workbench/shared";
+import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import { parseTransientRetryDelayMs, toAgentMessages, toChatBlocks } from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
+import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { WorkbenchDaemonServer } from "./server.js";
 import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
@@ -380,4 +382,23 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
     rmSync(dataDir, { recursive: true, force: true });
     rmSync(repoDir, { recursive: true, force: true });
   }
+});
+
+test("buildPiModelBinding preserves xhigh reasoning_effort for OpenAI-compatible endpoints", () => {
+  const { model } = buildPiModelBinding({
+    id: "muse",
+    name: "Muse Glimmer 1.5",
+    kind: "openai-compatible",
+    baseUrl: "http://127.0.0.1:8086/v1",
+    apiKey: "local",
+    modelId: "muse-glimmer-1.5",
+    contextWindow: 393_216,
+    maxTokens: 16_384,
+    supportsImages: true,
+    supportsReasoning: true,
+    defaultThinking: "xhigh",
+  });
+  assert.equal(clampThinkingLevel(model, "xhigh"), "xhigh");
+  assert.equal(clampThinkingLevel(model, "high"), "high");
+  assert.equal(model.thinkingLevelMap?.xhigh, "xhigh");
 });
