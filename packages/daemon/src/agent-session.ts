@@ -21,6 +21,144 @@ import { createWorkbenchTools, describeHostShell } from "./tools.js";
 const MUTATING_TOOLS = new Set(["write", "edit", "edit_lines", "bash"]);
 const MAX_TRANSIENT_RETRIES = 3;
 
+/** Origins known not to expose llama.cpp's `/slots` endpoint (e.g. Strata, vLLM, cloud). */
+const slotsUnsupportedOrigins = new Set<string>();
+
+export function isLocalEndpoint(baseUrl: string): boolean {
+  try {
+    const u = new URL(baseUrl);
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "localhost" ||
+      h === "127.0.0.1" ||
+      h === "::1" ||
+      h === "[::1]" ||
+      h.startsWith("10.") ||
+      h.startsWith("192.168.") ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function formatLocalYmd(timestampMs: number): string {
+  const d = new Date(timestampMs);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function fmtTokK(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.max(0, Math.round(n)));
+}
+
+export interface LlamaSlotInfo {
+  id?: number;
+  is_processing?: boolean;
+  n_prompt_tokens?: number;
+  n_prompt_tokens_processed?: number;
+  n_prompt_tokens_cache?: number;
+  next_token?: Array<{ n_decoded?: number }>;
+}
+
+export function formatPrefillStatus(params: {
+  modelId: string;
+  expectedTokens: number;
+  elapsedSec: number;
+  slot?: LlamaSlotInfo | null;
+}): string {
+  const { modelId, expectedTokens, elapsedSec, slot } = params;
+  const elapsed = elapsedSec > 0 ? ` · ${elapsedSec}s` : "";
+  if (slot && slot.is_processing) {
+    const decoded = slot.next_token?.[0]?.n_decoded ?? 0;
+    const processed = slot.n_prompt_tokens_processed ?? 0;
+    const cached = slot.n_prompt_tokens_cache ?? 0;
+    if (decoded === 0 && processed > 0) {
+      if (cached > 0) {
+        return `Prefilling ${fmtTokK(processed)} new (${fmtTokK(cached)} cached)${elapsed}…`;
+      }
+      if (expectedTokens > processed) {
+        const pct = Math.min(99, Math.round((processed / expectedTokens) * 100));
+        return `Prefilling ${fmtTokK(processed)} / ~${fmtTokK(expectedTokens)} tokens (${pct}%)${elapsed}…`;
+      }
+      return `Prefilling ${fmtTokK(processed)} tokens${elapsed}…`;
+    }
+  }
+  const tokHint = expectedTokens > 0 ? ` (~${fmtTokK(expectedTokens)} tokens)` : "";
+  return `Waiting for ${modelId}${tokHint}${elapsed}…`;
+}
+
+export function applySessionDatePin(
+  payload: unknown,
+  profile: Pick<ProviderProfile, "kind" | "baseUrl">,
+  sessionCreatedAt: number,
+): Record<string, unknown> | undefined {
+  if (
+    profile.kind !== "openai-compatible" ||
+    !isLocalEndpoint(profile.baseUrl) ||
+    !payload ||
+    typeof payload !== "object" ||
+    Array.isArray(payload)
+  ) {
+    return undefined;
+  }
+  const obj = payload as Record<string, unknown>;
+  const existingCtk =
+    obj.chat_template_kwargs &&
+    typeof obj.chat_template_kwargs === "object" &&
+    !Array.isArray(obj.chat_template_kwargs)
+      ? (obj.chat_template_kwargs as Record<string, unknown>)
+      : {};
+  if (existingCtk.current_date !== undefined) return undefined;
+  return {
+    ...obj,
+    chat_template_kwargs: {
+      ...existingCtk,
+      current_date: formatLocalYmd(sessionCreatedAt),
+    },
+  };
+}
+
+async function pollLlamaPrefillSlot(baseUrl: string): Promise<LlamaSlotInfo | null> {
+  if (!isLocalEndpoint(baseUrl)) return null;
+  let origin: string;
+  try {
+    origin = new URL(baseUrl).origin;
+  } catch {
+    return null;
+  }
+  if (slotsUnsupportedOrigins.has(origin)) return null;
+
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), 600);
+  try {
+    const res = await fetch(`${origin}/slots`, { signal: ac.signal });
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 405 || res.status === 501) {
+        slotsUnsupportedOrigins.add(origin);
+      }
+      return null;
+    }
+    const data = (await res.json()) as unknown;
+    if (!Array.isArray(data)) {
+      slotsUnsupportedOrigins.add(origin);
+      return null;
+    }
+    const active = (data as LlamaSlotInfo[]).find(
+      (s) => s && s.is_processing === true && (s.next_token?.[0]?.n_decoded ?? 0) === 0,
+    );
+    return active ?? null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function parseTransientRetryDelayMs(errMsg: string, attempt: number): number | null {
   if (!errMsg) return null;
   const lower = errMsg.toLowerCase();
@@ -259,6 +397,7 @@ export class SessionController {
   private requestNumber = 0;
   private lastUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   private latestTelemetry: ContextTelemetrySnapshot | null = null;
+  private waitStatusTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pendingApprovals = new Map<
     string,
     { approval: PendingApproval; resolve: (approved: boolean) => void }
@@ -300,12 +439,67 @@ export class SessionController {
   }
 
   abort(): void {
+    this.stopWaitStatus();
     this.activeAbort?.abort();
     this.agent?.abort();
     for (const [id, item] of this.pendingApprovals.entries()) {
       this.pendingApprovals.delete(id);
       item.resolve(false);
     }
+  }
+
+  private stopWaitStatus(): void {
+    if (this.waitStatusTimer) {
+      clearInterval(this.waitStatusTimer);
+      this.waitStatusTimer = null;
+    }
+  }
+
+  private startWaitStatus(profile: ProviderProfile, expectedTokens: number): void {
+    this.stopWaitStatus();
+    const startedAt = Date.now();
+    let lastEmitted = formatPrefillStatus({
+      modelId: profile.modelId,
+      expectedTokens,
+      elapsedSec: 0,
+    });
+    this.emit({
+      type: "session.state",
+      sessionId: this.sessionId,
+      isRunning: true,
+      statusText: lastEmitted,
+    });
+
+    let polling = false;
+    this.waitStatusTimer = setInterval(() => {
+      if (!this.running || polling) return;
+      polling = true;
+      void (async () => {
+        try {
+          const elapsedSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+          const slot =
+            elapsedSec >= 2 ? await pollLlamaPrefillSlot(profile.baseUrl) : null;
+          if (!this.running || !this.waitStatusTimer) return;
+          const next = formatPrefillStatus({
+            modelId: profile.modelId,
+            expectedTokens,
+            elapsedSec,
+            slot,
+          });
+          if (next !== lastEmitted) {
+            lastEmitted = next;
+            this.emit({
+              type: "session.state",
+              sessionId: this.sessionId,
+              isRunning: true,
+              statusText: next,
+            });
+          }
+        } finally {
+          polling = false;
+        }
+      })();
+    }, 1500);
   }
 
   refreshTools(): void {
@@ -437,6 +631,7 @@ export class SessionController {
       streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
       onPayload: async (payload, payloadModel) => {
         this.requestNumber += 1;
+        const { session: curSession, profile: curProfile } = this.getSessionAndWorkspace();
         const wireMsgs =
           payload &&
           typeof payload === "object" &&
@@ -447,6 +642,7 @@ export class SessionController {
         const realInput =
           this.lastUsage.input + this.lastUsage.cacheRead + this.lastUsage.cacheWrite;
         const hitDenom = realInput;
+        const estimatedTokens = Math.ceil(totalChars / 3.8);
         const snapshot: ContextTelemetrySnapshot = {
           requestNumber: this.requestNumber,
           contextWindow: payloadModel.contextWindow,
@@ -454,7 +650,7 @@ export class SessionController {
           lastOutputTokens: this.lastUsage.output,
           lastCacheReadTokens: this.lastUsage.cacheRead,
           lastCacheWriteTokens: this.lastUsage.cacheWrite,
-          estimatedTokens: Math.ceil(totalChars / 3.8),
+          estimatedTokens,
           kvCacheHitRate:
             hitDenom > 0 ? Math.round((this.lastUsage.cacheRead / hitDenom) * 1000) / 10 : null,
           messageCount,
@@ -464,7 +660,13 @@ export class SessionController {
         this.latestTelemetry = snapshot;
         this.storage.saveTelemetry(this.sessionId, snapshot);
         this.emit({ type: "context.telemetry", sessionId: this.sessionId, telemetry: snapshot });
-        return undefined;
+
+        const expectedTokens = Math.max(realInput + this.lastUsage.output, estimatedTokens);
+        this.startWaitStatus(curProfile, expectedTokens);
+
+        // Pin `current_date` to the session's start date on local OpenAI-compatible servers
+        // so templates like Muse Glimmer's `strftime_now('%Y-%m-%d')` don't bust KV cache at midnight.
+        return applySessionDatePin(payload, curProfile, curSession.createdAt);
       },
       beforeToolCall: async (ctx, sig) => {
         const curSession = this.storage.getSession(this.sessionId) ?? session;
@@ -603,11 +805,14 @@ export class SessionController {
         } else if (event.type === "message_update" && event.message.role === "assistant") {
           const ae = event.assistantMessageEvent;
           if (ae.type === "text_delta") {
+            this.stopWaitStatus();
             queueDelta("text", currentMsgId, ae.delta);
           } else if (ae.type === "thinking_delta") {
+            this.stopWaitStatus();
             queueDelta("thinking", currentMsgId, ae.delta);
           }
         } else if (event.type === "message_end") {
+          this.stopWaitStatus();
           flushDelta();
           const msg = event.message;
           if (msg.role === "assistant") {
@@ -670,6 +875,7 @@ export class SessionController {
             this.emit({ type: "chat.message", sessionId: this.sessionId, message: chatMsg });
           }
         } else if (event.type === "tool_execution_start") {
+          this.stopWaitStatus();
           flushDelta();
           this.emit({
             type: "chat.tool_start",
@@ -692,6 +898,12 @@ export class SessionController {
             isError: event.isError,
             outputPreview: preview,
           });
+          this.emit({
+            type: "session.state",
+            sessionId: this.sessionId,
+            isRunning: true,
+            statusText: `Sending ${event.toolName} result to model…`,
+          });
         }
       });
 
@@ -706,6 +918,7 @@ export class SessionController {
         ) {
           const delayMs = parseTransientRetryDelayMs(lastErrorMessage, attempt);
           if (delayMs === null) break;
+          this.stopWaitStatus();
           this.emit({
             type: "session.state",
             sessionId: this.sessionId,
@@ -721,10 +934,12 @@ export class SessionController {
           await agent.waitForIdle();
         }
       } finally {
+        this.stopWaitStatus();
         flushDelta();
         unsubscribe();
       }
     } finally {
+      this.stopWaitStatus();
       this.running = false;
       this.activeAbort = null;
       this.emit({ type: "session.state", sessionId: this.sessionId, isRunning: false });

@@ -6,7 +6,15 @@ import path from "node:path";
 import test from "node:test";
 import type { WorkspaceMediaItem } from "@pi-workbench/shared";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
-import { parseTransientRetryDelayMs, toAgentMessages, toChatBlocks } from "./agent-session.js";
+import {
+  applySessionDatePin,
+  formatLocalYmd,
+  formatPrefillStatus,
+  isLocalEndpoint,
+  parseTransientRetryDelayMs,
+  toAgentMessages,
+  toChatBlocks,
+} from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
 import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
@@ -409,4 +417,66 @@ test("buildPiModelBinding preserves xhigh reasoning_effort for OpenAI-compatible
   assert.equal(clampThinkingLevel(model, "xhigh"), "xhigh");
   assert.equal(clampThinkingLevel(model, "high"), "high");
   assert.equal(model.thinkingLevelMap?.xhigh, "xhigh");
+});
+
+test("applySessionDatePin pins current_date on local OpenAI-compatible endpoints only", () => {
+  const ts = new Date(2026, 11, 23, 23, 45, 0).getTime();
+  assert.equal(formatLocalYmd(ts), "2026-12-23");
+  assert.equal(isLocalEndpoint("http://127.0.0.1:8086/v1"), true);
+  assert.equal(isLocalEndpoint("https://api.openai.com/v1"), false);
+
+  const pinned = applySessionDatePin(
+    { model: "muse-glimmer-1.5", messages: [] },
+    { kind: "openai-compatible", baseUrl: "http://127.0.0.1:8086/v1" },
+    ts,
+  );
+  assert.deepEqual(pinned?.chat_template_kwargs, { current_date: "2026-12-23" });
+
+  // Cloud OpenAI must never receive chat_template_kwargs
+  const cloud = applySessionDatePin(
+    { model: "gpt-4.1", messages: [] },
+    { kind: "openai", baseUrl: "https://api.openai.com/v1" },
+    ts,
+  );
+  assert.equal(cloud, undefined);
+});
+
+test("formatPrefillStatus reports cold prefill progress, cached prefill, and waiting fallback", () => {
+  assert.equal(
+    formatPrefillStatus({
+      modelId: "muse-glimmer-1.5",
+      expectedTokens: 162_500,
+      elapsedSec: 95,
+      slot: {
+        is_processing: true,
+        n_prompt_tokens_processed: 81_250,
+        n_prompt_tokens_cache: 0,
+        next_token: [{ n_decoded: 0 }],
+      },
+    }),
+    "Prefilling 81.3K / ~162.5K tokens (50%) · 95s…",
+  );
+  assert.equal(
+    formatPrefillStatus({
+      modelId: "muse-glimmer-1.5",
+      expectedTokens: 162_500,
+      elapsedSec: 4,
+      slot: {
+        is_processing: true,
+        n_prompt_tokens_processed: 2_400,
+        n_prompt_tokens_cache: 160_100,
+        next_token: [{ n_decoded: 0 }],
+      },
+    }),
+    "Prefilling 2.4K new (160.1K cached) · 4s…",
+  );
+  assert.equal(
+    formatPrefillStatus({
+      modelId: "qwen4-35b-a3b",
+      expectedTokens: 42_000,
+      elapsedSec: 6,
+      slot: null,
+    }),
+    "Waiting for qwen4-35b-a3b (~42.0K tokens) · 6s…",
+  );
 });
