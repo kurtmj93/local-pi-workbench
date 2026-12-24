@@ -119,6 +119,8 @@ export interface ChatMessage {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
+  /** Optional tag for compaction checkpoint messages. */
+  harnessTag?: "compaction";
   usage?: {
     input: number;
     output: number;

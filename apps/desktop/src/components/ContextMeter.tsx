@@ -1,4 +1,4 @@
-import { Activity } from "lucide-react";
+import { Activity, Sparkles } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useWorkbenchStore } from "../store/workbench-store";
 
@@ -10,7 +10,8 @@ function fmtK(n: number): string {
 
 export function ContextMeter() {
   const [open, setOpen] = useState(false);
-  const { sessions, activeSessionId, settings, telemetry, messages } = useWorkbenchStore();
+  const { sessions, activeSessionId, settings, telemetry, messages, isRunning, compactNow } =
+    useWorkbenchStore();
 
   const sessionStats = useMemo(() => {
     let totalInput = 0;
@@ -47,6 +48,7 @@ export function ContextMeter() {
   const usedTokens = telemetry?.lastInputTokens || telemetry?.estimatedTokens || 0;
   const usedPct = Math.min(100, Math.round((usedTokens / Math.max(1, ctxWindow)) * 100));
   const kvRate = sessionStats.kvRate;
+  const compactions = telemetry?.totalCompactions ?? 0;
 
   const tone =
     usedPct >= 85
@@ -100,10 +102,29 @@ export function ContextMeter() {
               <span>{fmtK(sessionStats.totalOutput)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-zinc-400">Turns / messages:</span>
+              <span className="text-zinc-400">Turns / compactions:</span>
               <span>
-                {sessionStats.turns} / {messages.length}
+                {sessionStats.turns} / {compactions}
               </span>
+            </div>
+          </div>
+
+          <div className="mt-3 border-t border-zinc-800 pt-2.5">
+            <button
+              type="button"
+              disabled={isRunning || messages.length < 2}
+              onClick={() => {
+                setOpen(false);
+                void compactNow();
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800 px-2.5 py-1.5 text-xs font-medium text-zinc-200 hover:bg-zinc-700 disabled:opacity-40"
+              title="Summarize on the live KV-cached prefix and build a deterministic text checkpoint"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-amber-400" />
+              Warm Compact Now
+            </button>
+            <div className="mt-1.5 text-center text-[10px] text-zinc-500">
+              Auto warm-compacts + text checkpoint at 90% of safe window
             </div>
           </div>
         </div>

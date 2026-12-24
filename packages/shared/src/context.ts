@@ -12,5 +12,6 @@ export interface ContextTelemetrySnapshot {
   kvCacheHitRate: number | null;
   messageCount: number;
   totalChars: number;
+  totalCompactions?: number;
   updatedAt: number;
 }

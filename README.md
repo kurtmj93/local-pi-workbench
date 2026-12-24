@@ -2,7 +2,7 @@
 
 Lightweight **Tauri 2.0 + Node/Pi + React** desktop agent workbench built for local and cloud models:
 
-- **Pure append-only KV history** — zero mid-history pruning, stubbing, or hidden outer-loop prompt mutations, with a lightweight header token & KV cache hit-rate pill.
+- **Pure append-only KV history + warm compaction** — zero mid-history pruning or stubbing, with automatic mid-loop (~90%) and on-demand warm KV-cached compaction + deterministic text-checkpoint handoff, plus cumulative session KV telemetry.
 - **Core engineering tools** — `read` (text + images), `write`, `edit`, `edit_lines`, `grep`, head/tail-capped `bash`, `todo_write`, and read-only `inspect_subagent`, with a simple per-session `Auto-Approve` toggle.
 - **Standard project & ecosystem conventions** — automatic `AGENTS.md` / `CLAUDE.md` loading, progressive-disclosure Agent Skills (`.agents/skills`, `.pi/skills`), and global/workspace MCP servers (`.pi/mcp.json`, `.mcp.json`, `.agents/servers/*.json`).
 - **Interactive 3D & Media Dock** — automatically discovers `.glb` / `.gltf` models (rendered in an interactive Three.js OrbitControls viewport) and `.png` / `.jpg` / `.webp` renders directly in your workspace, alongside a git changed-files diff tab.

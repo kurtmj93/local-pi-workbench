@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { Agent, type AgentEvent, type AgentMessage } from "@earendil-works/pi-agent-core";
-import type { AssistantMessage, ImageContent } from "@earendil-works/pi-ai";
+import type { AssistantMessage, ImageContent, Message } from "@earendil-works/pi-ai";
 import type {
   ChatContentBlock,
   ChatImageAttachment,
@@ -10,13 +10,54 @@ import type {
   PendingApproval,
   ProviderProfile,
   SessionRecord,
+  TodoItem,
 } from "@pi-workbench/shared";
 import type { McpManager } from "./mcp-manager.js";
 import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
 import type { WorkbenchStorage } from "./storage.js";
+import {
+  buildTextCheckpoint,
+  type CheckpointContentBlock,
+  type EvidenceRecord,
+  type ProjectedEntry,
+} from "./text-checkpoint.js";
 import { createWorkbenchTools, describeHostShell } from "./tools.js";
+import {
+  buildCachedCompactionRequest,
+  buildWarmCompactionInstruction,
+  captureCompactionPrompt,
+  supportsWireCachedCompaction,
+  type CachedCompactionPrompt,
+} from "./warm-compact.js";
+
+const AUTO_COMPACT_RATIO = 0.9;
+const WARM_COMPACT_MAX_TOKENS = 16_384;
+const CHECKPOINT_KEEP_RECENT_TOKENS = 4_096;
+
+export function autoCompactThreshold(contextWindow: number, maxTokens: number): number {
+  const reservedOutput = Math.max(16_384, Math.min(32_768, maxTokens || 16_384));
+  const safeBudget = Math.max(4_096, contextWindow - reservedOutput);
+  return Math.floor(safeBudget * AUTO_COMPACT_RATIO);
+}
+
+function formatTodoChecklist(todos: TodoItem[]): string {
+  if (todos.length === 0) return "";
+  return todos
+    .map((t) => {
+      const box =
+        t.status === "completed"
+          ? "[x]"
+          : t.status === "in_progress"
+            ? "[~]"
+            : t.status === "blocked"
+              ? "[!]"
+              : "[ ]";
+      return `- ${box} ${t.content}`;
+    })
+    .join("\n");
+}
 
 const MUTATING_TOOLS = new Set(["write", "edit", "edit_lines", "bash"]);
 const MAX_TRANSIENT_RETRIES = 3;
@@ -310,8 +351,33 @@ export function toAgentMessages(
   profile: ProviderProfile,
   api: string,
 ): AgentMessage[] {
-  const out: AgentMessage[] = [];
-  for (const m of history) {
+  // If the session was previously compacted, resume from the latest compaction checkpoint
+  // while keeping the full historical transcript visible in the UI.
+  let startIndex = 0;
+  let checkpointPrefix: AgentMessage | null = null;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const m = history[i];
+    if (m.role === "system" && m.harnessTag === "compaction") {
+      const text = m.content
+        .filter((b) => b.type === "text" && b.text)
+        .map((b) => b.text!)
+        .join("\n")
+        .trim();
+      if (text) {
+        checkpointPrefix = {
+          role: "user",
+          timestamp: m.timestamp,
+          content: [{ type: "text", text }],
+        };
+        startIndex = i + 1;
+        break;
+      }
+    }
+  }
+
+  const out: AgentMessage[] = checkpointPrefix ? [checkpointPrefix] : [];
+  for (let i = startIndex; i < history.length; i += 1) {
+    const m = history[i];
     if (m.role === "system") continue;
     if (m.role === "user") {
       out.push({
@@ -394,9 +460,15 @@ export class SessionController {
   private agent: Agent | null = null;
   private activeAbort: AbortController | null = null;
   private running = false;
+  private compacting = false;
   private requestNumber = 0;
+  private totalCompactions = 0;
   private lastUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
   private latestTelemetry: ContextTelemetrySnapshot | null = null;
+  private cachedCompactionPrompt: CachedCompactionPrompt | undefined;
+  private inFlightCompactionPrompt: CachedCompactionPrompt | undefined;
+  private lastLoopMessages: AgentMessage[] | null = null;
+  private previousCheckpointEvidence: EvidenceRecord[] = [];
   private waitStatusTimer: ReturnType<typeof setInterval> | null = null;
   private readonly pendingApprovals = new Map<
     string,
@@ -414,6 +486,7 @@ export class SessionController {
     this.mcpManager = params.mcpManager;
     this.emit = params.emit;
     this.latestTelemetry = this.storage.loadTelemetry(this.sessionId);
+    this.totalCompactions = this.latestTelemetry?.totalCompactions ?? 0;
   }
 
   isRunning(): boolean {
@@ -598,6 +671,268 @@ export class SessionController {
     return [...builtin, ...mcpTools];
   }
 
+  private startCompactingStatus(mode: "warm" | "cold", reason: "auto" | "manual"): void {
+    this.stopWaitStatus();
+    const startedAt = Date.now();
+    const prefix =
+      mode === "warm"
+        ? reason === "auto"
+          ? "Compacting context (warm, ~90% window)"
+          : "Compacting context (warm)"
+        : "Compacting context";
+    this.emit({
+      type: "session.state",
+      sessionId: this.sessionId,
+      isRunning: true,
+      statusText: `${prefix}…`,
+    });
+    this.waitStatusTimer = setInterval(() => {
+      if (!this.compacting) return;
+      const elapsedSec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+      this.emit({
+        type: "session.state",
+        sessionId: this.sessionId,
+        isRunning: true,
+        statusText: `${prefix} · ${elapsedSec}s…`,
+      });
+    }, 1000);
+  }
+
+  private extractOriginalBrief(): string {
+    const history = this.storage.loadMessages(this.sessionId);
+    const firstUser = history.find((m) => m.role === "user");
+    if (!firstUser) return "Continue the current workspace engineering task.";
+    const text = firstUser.content
+      .filter((b) => b.type === "text" && b.text)
+      .map((b) => b.text!)
+      .join("\n")
+      .trim();
+    return text || "Continue the current workspace engineering task.";
+  }
+
+  private buildProjectedEntries(messages: readonly AgentMessage[]): ProjectedEntry[] {
+    return messages.map((m, idx) => {
+      const msg = m as unknown as {
+        role: string;
+        content?: string | readonly CheckpointContentBlock[];
+        toolCallId?: string;
+        isError?: boolean;
+      };
+      return {
+        sourceEntry: { id: `m${idx}` },
+        messages: [
+          {
+            role: msg.role,
+            content: msg.content,
+            toolCallId: msg.toolCallId,
+            isError: msg.isError,
+          },
+        ],
+      };
+    });
+  }
+
+  async runManualCompaction(): Promise<boolean> {
+    if (this.running || this.compacting) {
+      throw new Error("Wait for the current turn to finish before compacting manually.");
+    }
+    this.running = true;
+    const ac = new AbortController();
+    this.activeAbort = ac;
+    try {
+      const { agent } = this.ensureAgent();
+      if (agent.state.messages.length < 2) return false;
+      const compacted = await this.performCompaction(ac.signal, "manual", agent.state.messages);
+      return compacted !== null;
+    } finally {
+      this.stopWaitStatus();
+      this.running = false;
+      this.activeAbort = null;
+      this.emit({ type: "session.state", sessionId: this.sessionId, isRunning: false });
+    }
+  }
+
+  private async performCompaction(
+    signal: AbortSignal,
+    reason: "auto" | "manual",
+    liveMessages: AgentMessage[],
+  ): Promise<AgentMessage[] | null> {
+    if (this.compacting || liveMessages.length < 2) return null;
+    this.compacting = true;
+    const { session, workspaceDir, profile } = this.getSessionAndWorkspace();
+    const { models, model } = buildPiModelBinding(profile);
+    const instruction = buildWarmCompactionInstruction(true);
+    const maxTokens = Math.min(WARM_COMPACT_MAX_TOKENS, model.maxTokens);
+
+    const canWarm = Boolean(
+      this.cachedCompactionPrompt && supportsWireCachedCompaction(model),
+    );
+    this.startCompactingStatus(canWarm ? "warm" : "cold", reason);
+
+    let summaryText = "";
+    let usedWarm = false;
+
+    try {
+      if (canWarm && this.cachedCompactionPrompt) {
+        const cachedReq = buildCachedCompactionRequest(
+          this.cachedCompactionPrompt,
+          model,
+          liveMessages as Array<{
+            role: string;
+            timestamp?: number;
+            toolCallId?: string;
+            content?: unknown;
+          }>,
+          instruction,
+          maxTokens,
+        );
+        if (cachedReq) {
+          usedWarm = true;
+          const reqPayload =
+            applySessionDatePin(cachedReq.payload, profile, session.createdAt) ??
+            cachedReq.payload;
+          const res = await fetch(`${model.baseUrl.replace(/\/+$/, "")}/chat/completions`, {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              ...(profile.apiKey ? { Authorization: `Bearer ${profile.apiKey}` } : {}),
+            },
+            body: JSON.stringify({ ...reqPayload, stream: false }),
+            signal,
+          });
+          if (res.ok) {
+            const data = (await res.json()) as {
+              choices?: Array<{ message?: { content?: string } }>;
+            };
+            summaryText = data.choices?.[0]?.message?.content?.trim() ?? "";
+          }
+        }
+      }
+
+      if (!summaryText && !signal.aborted) {
+        usedWarm = false;
+        this.startCompactingStatus("cold", reason);
+        const nonSystem = (liveMessages as Message[]).filter((m) => m.role !== "system");
+        const stream = models.streamSimple(
+          model,
+          {
+            messages: [
+              ...nonSystem,
+              {
+                role: "user",
+                content: [{ type: "text", text: instruction }],
+                timestamp: Date.now(),
+              },
+            ],
+          },
+          {
+            signal,
+            maxTokens,
+            cacheRetention: "short",
+            sessionId: this.sessionId,
+            onPayload: (p) => applySessionDatePin(p, profile, session.createdAt),
+          },
+        );
+        const resp = await stream.result();
+        summaryText = resp.content
+          .filter((b): b is { type: "text"; text: string } => b.type === "text")
+          .map((b) => b.text)
+          .join("\n")
+          .trim();
+      }
+    } catch {
+      return null;
+    } finally {
+      this.stopWaitStatus();
+      this.compacting = false;
+    }
+
+    if (!summaryText || signal.aborted) return null;
+
+    this.totalCompactions += 1;
+    const brief = this.extractOriginalBrief();
+    const todoChecklist = formatTodoChecklist(this.storage.loadTodos(this.sessionId));
+    const projected = this.buildProjectedEntries(liveMessages);
+    const keepStartIdx = Math.max(0, projected.length - 8);
+    const checkpoint = buildTextCheckpoint({
+      entries: projected,
+      firstKeptEntryId: projected[keepStartIdx]?.sourceEntry.id ?? "m0",
+      workdir: workspaceDir,
+      brief,
+      deliverablePaths: [],
+      summary: summaryText,
+      keepRecentTokens: CHECKPOINT_KEEP_RECENT_TOKENS,
+      previousEvidence: this.previousCheckpointEvidence,
+      todoChecklist,
+    });
+
+    if (checkpoint) {
+      this.previousCheckpointEvidence = checkpoint.evidence;
+    }
+
+    const checkpointBody =
+      checkpoint?.text ??
+      [
+        "## Task requirements",
+        brief,
+        "",
+        "## Work state",
+        summaryText,
+        ...(todoChecklist ? ["", "## Checklist", todoChecklist] : []),
+      ].join("\n");
+
+    const fullCheckpointText =
+      `[Compaction Checkpoint #${this.totalCompactions} (${usedWarm ? "warm" : "cold"}, ${reason})]\n\n` +
+      checkpointBody;
+
+    this.cachedCompactionPrompt = undefined;
+    this.inFlightCompactionPrompt = undefined;
+    this.lastUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+
+    const checkpointMsg: AgentMessage = {
+      role: "user",
+      timestamp: Date.now(),
+      content: [{ type: "text", text: fullCheckpointText }],
+    };
+
+    // Mutate live agent-loop message array in place so subsequent tool turns stay compacted.
+    liveMessages.splice(0, liveMessages.length, checkpointMsg);
+    if (this.agent && this.agent.state.messages !== liveMessages) {
+      this.agent.state.messages = [checkpointMsg];
+    }
+
+    const uiMsg: ChatMessage = {
+      id: randomUUID(),
+      role: "system",
+      timestamp: Date.now(),
+      harnessTag: "compaction",
+      content: [{ type: "text", text: fullCheckpointText }],
+    };
+    this.storage.appendMessage(this.sessionId, uiMsg);
+    this.emit({ type: "chat.message", sessionId: this.sessionId, message: uiMsg });
+
+    const nextEstimated = Math.ceil(fullCheckpointText.length / 3.8);
+    const updatedTelemetry: ContextTelemetrySnapshot = {
+      requestNumber: this.requestNumber,
+      contextWindow: profile.contextWindow,
+      lastInputTokens: nextEstimated,
+      lastOutputTokens: 0,
+      lastCacheReadTokens: 0,
+      lastCacheWriteTokens: 0,
+      estimatedTokens: nextEstimated,
+      kvCacheHitRate: null,
+      messageCount: 1,
+      totalChars: fullCheckpointText.length,
+      totalCompactions: this.totalCompactions,
+      updatedAt: Date.now(),
+    };
+    this.latestTelemetry = updatedTelemetry;
+    this.storage.saveTelemetry(this.sessionId, updatedTelemetry);
+    this.emit({ type: "context.telemetry", sessionId: this.sessionId, telemetry: updatedTelemetry });
+
+    return liveMessages;
+  }
+
   private ensureAgent(): {
     agent: Agent;
     session: SessionRecord;
@@ -629,20 +964,55 @@ export class SessionController {
         messages: initialMessages,
       },
       streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
+      transformContext: async (messages, sig) => {
+        this.lastLoopMessages = messages;
+        if (this.compacting || messages.length < 4) return messages;
+        const { profile: curProfile } = this.getSessionAndWorkspace();
+        const realTokens =
+          this.lastUsage.input +
+          this.lastUsage.cacheRead +
+          this.lastUsage.cacheWrite +
+          this.lastUsage.output;
+        const { totalChars } = measureWireMessages(messages);
+        const currentTokens = Math.max(realTokens, Math.ceil(totalChars / 3.8));
+        const triggerAt = autoCompactThreshold(curProfile.contextWindow, curProfile.maxTokens);
+        if (currentTokens < triggerAt) return messages;
+        const compacted = await this.performCompaction(
+          sig ?? new AbortController().signal,
+          "auto",
+          messages,
+        );
+        return compacted ?? messages;
+      },
       onPayload: async (payload, payloadModel) => {
         this.requestNumber += 1;
         const { session: curSession, profile: curProfile } = this.getSessionAndWorkspace();
+        const finalPayload =
+          applySessionDatePin(payload, curProfile, curSession.createdAt) ?? payload;
         const wireMsgs =
-          payload &&
-          typeof payload === "object" &&
-          Array.isArray((payload as Record<string, unknown>).messages)
-            ? ((payload as Record<string, unknown>).messages as unknown[])
+          finalPayload &&
+          typeof finalPayload === "object" &&
+          Array.isArray((finalPayload as Record<string, unknown>).messages)
+            ? ((finalPayload as Record<string, unknown>).messages as unknown[])
             : [];
         const { messageCount, totalChars } = measureWireMessages(wireMsgs);
         const realInput =
           this.lastUsage.input + this.lastUsage.cacheRead + this.lastUsage.cacheWrite;
         const hitDenom = realInput;
         const estimatedTokens = Math.ceil(totalChars / 3.8);
+
+        if (supportsWireCachedCompaction(payloadModel)) {
+          this.inFlightCompactionPrompt = captureCompactionPrompt(
+            payloadModel,
+            finalPayload,
+            (this.lastLoopMessages ?? agent.state.messages) as Array<{
+              role: string;
+              timestamp?: number;
+              toolCallId?: string;
+            }>,
+          );
+        }
+
         const snapshot: ContextTelemetrySnapshot = {
           requestNumber: this.requestNumber,
           contextWindow: payloadModel.contextWindow,
@@ -655,6 +1025,7 @@ export class SessionController {
             hitDenom > 0 ? Math.round((this.lastUsage.cacheRead / hitDenom) * 1000) / 10 : null,
           messageCount,
           totalChars,
+          totalCompactions: this.totalCompactions,
           updatedAt: Date.now(),
         };
         this.latestTelemetry = snapshot;
@@ -664,9 +1035,7 @@ export class SessionController {
         const expectedTokens = Math.max(realInput + this.lastUsage.output, estimatedTokens);
         this.startWaitStatus(curProfile, expectedTokens);
 
-        // Pin `current_date` to the session's start date on local OpenAI-compatible servers
-        // so templates like Muse Glimmer's `strftime_now('%Y-%m-%d')` don't bust KV cache at midnight.
-        return applySessionDatePin(payload, curProfile, curSession.createdAt);
+        return finalPayload === payload ? undefined : finalPayload;
       },
       beforeToolCall: async (ctx, sig) => {
         const curSession = this.storage.getSession(this.sessionId) ?? session;
@@ -826,6 +1195,12 @@ export class SessionController {
               };
               const realInput =
                 this.lastUsage.input + this.lastUsage.cacheRead + this.lastUsage.cacheWrite;
+              if (realInput > 0 && this.inFlightCompactionPrompt) {
+                this.cachedCompactionPrompt = {
+                  ...this.inFlightCompactionPrompt,
+                  inputTokens: realInput,
+                };
+              }
               if (this.latestTelemetry) {
                 this.latestTelemetry = {
                   ...this.latestTelemetry,

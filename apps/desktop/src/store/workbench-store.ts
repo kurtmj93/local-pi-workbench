@@ -102,6 +102,7 @@ interface WorkbenchStore {
   reloadMcp: () => Promise<void>;
   sendPrompt: (text: string, images?: ChatImageAttachment[]) => Promise<void>;
   abortTurn: () => Promise<void>;
+  compactNow: () => Promise<void>;
   respondApproval: (approvalId: string, approved: boolean) => Promise<void>;
   refreshChangedFiles: () => Promise<void>;
   refreshMedia: () => Promise<void>;
@@ -387,6 +388,17 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
     const sessionId = get().activeSessionId;
     if (!sessionId) return;
     await daemonClient.call("chat.abort", { sessionId });
+  },
+
+  async compactNow() {
+    const sessionId = get().activeSessionId;
+    if (!sessionId) return;
+    set({ error: null });
+    try {
+      await daemonClient.call("context.compactNow", { sessionId });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
   },
 
   async respondApproval(approvalId, approved) {

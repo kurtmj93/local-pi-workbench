@@ -157,7 +157,7 @@ const MessageRow = memo(function MessageRow({
     return (
       <div className="rounded-lg border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-xs text-amber-200">
         <div className="mb-1 font-mono text-[10px] font-bold uppercase tracking-wider text-amber-400">
-          SYSTEM
+          {msg.harnessTag === "compaction" ? "WARM COMPACTION CHECKPOINT" : "SYSTEM"}
         </div>
         <MarkdownView content={text} />
       </div>

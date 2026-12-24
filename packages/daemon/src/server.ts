@@ -525,6 +525,13 @@ export class WorkbenchDaemonServer {
           return { id: req.id, result: { ok: true } };
         }
 
+        case "context.compactNow": {
+          const sessionId = String(p.sessionId ?? "");
+          const ctrl = this.getController(sessionId);
+          const ok = await ctrl.runManualCompaction();
+          return { id: req.id, result: { ok } };
+        }
+
         case "permission.respond": {
           const sessionId = String(p.sessionId ?? "");
           const approvalId = String(p.approvalId ?? "");

@@ -8,6 +8,7 @@ import type { WorkspaceMediaItem } from "@pi-workbench/shared";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import {
   applySessionDatePin,
+  autoCompactThreshold,
   formatLocalYmd,
   formatPrefillStatus,
   isLocalEndpoint,
@@ -479,4 +480,50 @@ test("formatPrefillStatus reports cold prefill progress, cached prefill, and wai
     }),
     "Waiting for qwen4-35b-a3b (~42.0K tokens) · 6s…",
   );
+});
+
+test("autoCompactThreshold and toAgentMessages compaction checkpoint reload work cleanly", () => {
+  // 196,608 - 16,384 = 180,224 -> 90% = 162,201
+  assert.equal(autoCompactThreshold(196_608, 16_384), 162_201);
+  // 163,840 - 16,384 = 147,456 -> 90% = 132,710
+  assert.equal(autoCompactThreshold(163_840, 16_384), 132_710);
+
+  const dummyProfile = {
+    id: "p1",
+    name: "Local",
+    kind: "openai-compatible" as const,
+    baseUrl: "http://127.0.0.1:8086/v1",
+    apiKey: "local",
+    modelId: "muse-glimmer-1.5",
+    contextWindow: 196_608,
+    maxTokens: 16_384,
+    supportsImages: true,
+    supportsReasoning: true,
+    defaultThinking: "xhigh" as const,
+  };
+
+  const reloaded = toAgentMessages(
+    [
+      { id: "u1", role: "user", timestamp: 1, content: [{ type: "text", text: "old turn 1" }] },
+      { id: "a1", role: "assistant", timestamp: 2, content: [{ type: "text", text: "old reply 1" }] },
+      {
+        id: "c1",
+        role: "system",
+        harnessTag: "compaction",
+        timestamp: 3,
+        content: [{ type: "text", text: "[Compaction Checkpoint #1]\n\nSummary here." }],
+      },
+      { id: "u2", role: "user", timestamp: 4, content: [{ type: "text", text: "post-compact turn" }] },
+    ],
+    dummyProfile,
+    "openai-completions",
+  );
+  // Pre-compaction messages are skipped; checkpoint becomes opening user msg followed by post-compact turn
+  assert.equal(reloaded.length, 2);
+  assert.equal(reloaded[0].role, "user");
+  const firstText = (reloaded[0] as { content: Array<{ text?: string }> }).content[0].text;
+  assert.match(firstText ?? "", /Compaction Checkpoint #1/);
+  assert.equal(reloaded[1].role, "user");
+  const secondText = (reloaded[1] as { content: Array<{ text?: string }> }).content[0].text;
+  assert.equal(secondText, "post-compact turn");
 });
