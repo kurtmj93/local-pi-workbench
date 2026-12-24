@@ -16,7 +16,7 @@ import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
 import type { WorkbenchStorage } from "./storage.js";
-import { createWorkbenchTools } from "./tools.js";
+import { createWorkbenchTools, describeHostShell } from "./tools.js";
 
 const MUTATING_TOOLS = new Set(["write", "edit", "edit_lines", "bash"]);
 const MAX_TRANSIENT_RETRIES = 3;
@@ -106,8 +106,16 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
   prompt: string;
   instructionSources: string[];
 } {
+  const host = describeHostShell();
+  const shellNote = host.isWindowsGitBash
+    ? "Host OS: Windows with Git Bash (`bash` tool runs real GNU bash + coreutils like ls/find/head/tail/grep, and Windows executables like python/blender/node are on PATH; prefer forward slashes or relative paths)."
+    : host.isWindowsCmd
+      ? "Host OS: Windows (`bash` tool runs cmd.exe; use Windows/PowerShell commands rather than POSIX utilities)."
+      : `Host OS: ${host.platform} (\`bash\` tool runs ${host.shellLabel}).`;
+
   const base = [
     `You are an autonomous local engineering assistant operating in workspace: ${workspaceDir}.`,
+    shellNote,
     "Inspect files before editing, make focused verified changes, and use `edit` or `edit_lines` instead of rewriting large files.",
     "Use `todo_write` on multi-step tasks to track progress cleanly.",
     "Use `inspect_subagent` when you need to read/search multiple large files or logs without crowding your main context.",

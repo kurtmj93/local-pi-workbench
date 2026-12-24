@@ -132,6 +132,65 @@ function killProcessTree(pid: number | undefined): void {
   }
 }
 
+/**
+ * Detects a real Windows Git Bash / MSYS2 bash.exe (explicitly avoiding WSL's
+ * `System32\bash.exe`, which would jump into a separate Linux filesystem).
+ */
+let cachedWindowsBash: string | null | undefined;
+export function detectWindowsBash(): string | null {
+  if (process.platform !== "win32") return null;
+  if (cachedWindowsBash !== undefined) return cachedWindowsBash;
+  const candidates = [
+    process.env.PI_WORKBENCH_BASH,
+    "C:\\Program Files\\Git\\bin\\bash.exe",
+    "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+    "C:\\Program Files (x86)\\Git\\bin\\bash.exe",
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Programs", "Git", "bin", "bash.exe")
+      : undefined,
+    "C:\\msys64\\usr\\bin\\bash.exe",
+  ];
+  for (const cand of candidates) {
+    if (cand && existsSync(cand)) {
+      cachedWindowsBash = cand;
+      return cand;
+    }
+  }
+  cachedWindowsBash = null;
+  return null;
+}
+
+export function describeHostShell(): {
+  platform: NodeJS.Platform;
+  shellLabel: string;
+  isWindowsGitBash: boolean;
+  isWindowsCmd: boolean;
+} {
+  if (process.platform !== "win32") {
+    return {
+      platform: process.platform,
+      shellLabel: "bash",
+      isWindowsGitBash: false,
+      isWindowsCmd: false,
+    };
+  }
+  const gitBash = detectWindowsBash();
+  if (gitBash) {
+    return {
+      platform: "win32",
+      shellLabel: `Git Bash (${gitBash})`,
+      isWindowsGitBash: true,
+      isWindowsCmd: false,
+    };
+  }
+  return {
+    platform: "win32",
+    shellLabel: "cmd.exe",
+    isWindowsGitBash: false,
+    isWindowsCmd: true,
+  };
+}
+
 export function createWorkspaceExec(defaultCwd: string): ExecFn {
   return (command, opts) => {
     const cwd = opts?.cwd ?? defaultCwd;
@@ -144,16 +203,22 @@ export function createWorkspaceExec(defaultCwd: string): ExecFn {
         return;
       }
       const isWin = process.platform === "win32";
-      // On Windows, `shell: true` uses `cmd.exe /d /s /c` with `windowsVerbatimArguments: true`
-      // so quoted paths like `python -m py_compile "C:\path\file.py"` are NOT double-escaped.
+      const winBash = isWin ? detectWindowsBash() : null;
       const child = isWin
-        ? spawn(command, {
-            cwd,
-            env: process.env,
-            shell: true,
-            stdio: ["ignore", "pipe", "pipe"],
-            windowsHide: true,
-          })
+        ? winBash
+          ? spawn(winBash, ["-c", command], {
+              cwd,
+              env: process.env,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            })
+          : spawn(command, {
+              cwd,
+              env: process.env,
+              shell: true,
+              stdio: ["ignore", "pipe", "pipe"],
+              windowsHide: true,
+            })
         : spawn("bash", ["-c", command], {
             cwd,
             env: process.env,
@@ -422,11 +487,17 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
     },
   };
 
+  const hostShell = describeHostShell();
+  const bashDescription = hostShell.isWindowsGitBash
+    ? "Execute a Git Bash command on Windows (`bash -c`). Standard POSIX utilities (ls, find, grep, head, tail, sed, awk, pipes, &&) and Windows tools on PATH (python, blender, node, git) are available. Output is head/tail-capped."
+    : hostShell.isWindowsCmd
+      ? "Execute a Windows cmd.exe shell command in the workspace (Git Bash not detected; use Windows/PowerShell syntax). Output is head/tail-capped."
+      : "Execute a bash command in the workspace (`bash -c`). Output is head/tail-capped.";
+
   const bashTool: AgentTool<any> = {
     name: "bash",
     label: "Shell",
-    description:
-      "Execute a shell command in the workspace. Output is head/tail-capped to protect the context window.",
+    description: bashDescription,
     parameters: Type.Object({
       command: Type.String({ description: "Shell command to execute." }),
       cwd: Type.Optional(Type.String({ description: "Optional working directory relative to workspace." })),

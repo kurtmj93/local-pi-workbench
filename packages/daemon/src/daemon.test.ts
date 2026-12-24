@@ -18,6 +18,7 @@ import {
   checkWrittenSyntax,
   createWorkbenchTools,
   createWorkspaceExec,
+  describeHostShell,
 } from "./tools.js";
 import { createSessionWorktree, removeSessionWorktree } from "./worktrees.js";
 
@@ -65,6 +66,13 @@ test("checkWrittenSyntax catches invalid JSON and Python syntax", async () => {
     const pyBin = process.platform === "win32" ? "python" : "python3";
     const pyRes = await exec(`${pyBin} -m py_compile "${okPy}"`, { timeoutMs: 15_000 });
     assert.equal(pyRes.exitCode, 0, `py_compile failed: ${pyRes.output}`);
+
+    const host = describeHostShell();
+    if (!host.isWindowsCmd) {
+      const posixRes = await exec("ls -1 && echo ok-posix | head -n 1", { timeoutMs: 10_000 });
+      assert.equal(posixRes.exitCode, 0, `POSIX bash failed: ${posixRes.output}`);
+      assert.match(posixRes.output, /ok-posix/);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
