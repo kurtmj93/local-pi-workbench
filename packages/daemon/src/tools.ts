@@ -384,11 +384,6 @@ export interface WorkbenchToolsOptions {
   readOnly?: boolean;
   onFileTouched?: (filePath: string) => void;
   onTodosUpdated?: (todos: TodoItem[]) => void;
-  inspectSubagent?: (
-    task: string,
-    paths?: string[],
-    signal?: AbortSignal,
-  ) => Promise<string>;
 }
 
 export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any>[] {
@@ -641,7 +636,7 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
     },
   };
 
-  const tools: AgentTool<any>[] = [
+  return [
     readTool,
     writeTool,
     editTool,
@@ -650,37 +645,4 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
     bashTool,
     todoTool,
   ];
-
-  if (opts.inspectSubagent) {
-    const runSubagent = opts.inspectSubagent;
-    tools.push({
-      name: "inspect_subagent",
-      label: "Inspect Subagent",
-      description:
-        "Launch a fresh read-only subagent to inspect large files, logs, or multiple codebase areas and return a compact source-cited summary without crowding your main KV-cached context.",
-      parameters: Type.Object({
-        task: Type.String({
-          description: "Specific read-only extraction or codebase inspection question.",
-        }),
-        paths: Type.Optional(
-          Type.Array(Type.String(), {
-            description: "Optional file or directory paths for the subagent to focus on.",
-          }),
-        ),
-      }),
-      execute: async (_id, params: { task: string; paths?: string[] }, signal) => {
-        const reply = await runSubagent(params.task, params.paths, signal);
-        const capped =
-          reply.length > 8_000
-            ? `${reply.slice(0, 8_000)}\n[subagent output truncated at 8000 chars]`
-            : reply;
-        return {
-          content: [{ type: "text", text: capped || "(subagent returned no output)" }],
-          details: { subagent: true },
-        };
-      },
-    });
-  }
-
-  return tools;
 }

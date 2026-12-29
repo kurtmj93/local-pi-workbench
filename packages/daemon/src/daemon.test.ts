@@ -338,7 +338,7 @@ test("toChatBlocks and toAgentMessages preserve thinkingSignature across reloads
   assert.equal(anthContent[0].thinkingSignature, undefined);
 });
 
-test("session fork, full-text search, inspect_subagent tool, and git worktree lifecycle work", async () => {
+test("session fork, full-text search, and git worktree lifecycle work", async () => {
   const dataDir = mkdtempSync(path.join(tmpdir(), "piwb-wt-data-"));
   const repoDir = mkdtempSync(path.join(tmpdir(), "piwb-wt-repo-"));
   const daemon = new WorkbenchDaemonServer({ port: 0, dataDir });
@@ -389,11 +389,8 @@ test("session fork, full-text search, inspect_subagent tool, and git worktree li
       sessId,
     );
 
-    const tools = createWorkbenchTools({
-      workspaceDir: repoDir,
-      inspectSubagent: async () => "summary",
-    });
-    assert.ok(tools.some((t) => t.name === "inspect_subagent"));
+    const tools = createWorkbenchTools({ workspaceDir: repoDir });
+    assert.equal(tools.some((t) => t.name === "inspect_subagent"), false);
   } finally {
     await daemon.stop();
     rmSync(dataDir, { recursive: true, force: true });

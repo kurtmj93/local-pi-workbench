@@ -297,7 +297,6 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
     shellNote,
     "Inspect files before editing, make focused verified changes, and use `edit` or `edit_lines` instead of rewriting large files.",
     "Use `todo_write` on multi-step tasks to track progress cleanly.",
-    "Use `inspect_subagent` when you need to read/search multiple large files or logs without crowding your main context.",
     "Keep shell commands concise and inspect errors directly before retrying.",
     "When done, summarize what you changed, created, and verified with exact file paths.",
   ].join("\n");
@@ -607,57 +606,6 @@ export class SessionController {
     return { session, workspaceDir: effectiveDir, profile };
   }
 
-  private async runInspectSubagent(
-    task: string,
-    paths?: string[],
-    signal?: AbortSignal,
-  ): Promise<string> {
-    const { session, workspaceDir, profile } = this.getSessionAndWorkspace();
-    const { models, model } = buildPiModelBinding(profile);
-    const readOnlyTools = createWorkbenchTools({ workspaceDir, readOnly: true });
-
-    const subPrompt =
-      `Read-only inspection task (workspace: ${workspaceDir}):\n${task.trim()}` +
-      (paths && paths.length > 0
-        ? `\n\nFocus paths:\n${paths.slice(0, 20).map((p) => `- ${p}`).join("\n")}`
-        : "") +
-      `\n\nReturn a concise, exact summary with source file paths and line numbers. Do not modify files.`;
-
-    const sub = new Agent({
-      sessionId: `${this.sessionId}-sub-${randomUUID().slice(0, 6)}`,
-      initialState: {
-        systemPrompt: `You are a read-only inspection subagent in ${workspaceDir}. Use read, grep, and read-only bash to extract exact facts cleanly.`,
-        model,
-        thinkingLevel: session.thinkingLevel === "off" ? "off" : "medium",
-        tools: readOnlyTools,
-      },
-      streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
-    });
-
-    let lastText = "";
-    const onAbort = () => sub.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const unsub = sub.subscribe((ev) => {
-      if (ev.type === "message_end" && ev.message.role === "assistant") {
-        const text = toChatBlocks(ev.message.content)
-          .filter((b) => b.type === "text" && b.text)
-          .map((b) => b.text)
-          .join("\n")
-          .trim();
-        if (text && ev.message.stopReason === "stop") lastText = text;
-      }
-    });
-
-    try {
-      await sub.prompt(subPrompt);
-      await sub.waitForIdle();
-    } finally {
-      unsub();
-      signal?.removeEventListener("abort", onAbort);
-    }
-    return lastText || "(subagent returned no text)";
-  }
-
   private buildFullToolList(workspaceDir: string) {
     const builtin = createWorkbenchTools({
       workspaceDir,
@@ -665,7 +613,6 @@ export class SessionController {
         this.storage.saveTodos(this.sessionId, todos);
         this.emit({ type: "todos.updated", sessionId: this.sessionId, todos });
       },
-      inspectSubagent: (task, paths, signal) => this.runInspectSubagent(task, paths, signal),
     });
     const mcpTools = this.mcpManager.buildAgentTools();
     return [...builtin, ...mcpTools];
