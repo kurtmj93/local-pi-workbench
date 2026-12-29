@@ -384,7 +384,10 @@ export interface WorkbenchToolsOptions {
   readOnly?: boolean;
   onFileTouched?: (filePath: string) => void;
   onTodosUpdated?: (todos: TodoItem[]) => void;
+  /** Detected or configured backend KV slot count (used to guide subagent parallelism). */
+  subagentSlotLimit?: number;
   inspectSubagent?: (
+    toolCallId: string,
     task: string,
     paths?: string[],
     signal?: AbortSignal,
@@ -653,11 +656,16 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
 
   if (opts.inspectSubagent) {
     const runSubagent = opts.inspectSubagent;
+    const slotLimit = Math.max(1, Math.floor(opts.subagentSlotLimit ?? 1));
+    const slotHint =
+      slotLimit <= 1
+        ? "IMPORTANT: The active backend has 1 KV slot — invoke at most ONE `inspect_subagent` call per turn (sequentially), and prefer direct `read`/`grep` for 1-3 small files. Any extra parallel calls in the same turn are queued sequentially to avoid KV-cache thrashing."
+        : `The active backend has ${slotLimit} parallel KV slots — you may invoke up to ${slotLimit} \`inspect_subagent\` calls in parallel for independent codebase areas (additional calls wait in queue).`;
     tools.push({
       name: "inspect_subagent",
       label: "Inspect Subagent",
       description:
-        "Launch a fresh read-only subagent to inspect large files, logs, or multiple codebase areas and return a compact source-cited summary without crowding your main KV-cached context.",
+        `Launch a fresh read-only subagent to inspect large files, logs, or multiple codebase areas and return a compact source-cited summary without crowding your main context. ${slotHint}`,
       parameters: Type.Object({
         task: Type.String({
           description: "Specific read-only extraction or codebase inspection question.",
@@ -668,15 +676,15 @@ export function createWorkbenchTools(opts: WorkbenchToolsOptions): AgentTool<any
           }),
         ),
       }),
-      execute: async (_id, params: { task: string; paths?: string[] }, signal) => {
-        const reply = await runSubagent(params.task, params.paths, signal);
+      execute: async (toolCallId, params: { task: string; paths?: string[] }, signal) => {
+        const reply = await runSubagent(toolCallId, params.task, params.paths, signal);
         const capped =
           reply.length > 8_000
             ? `${reply.slice(0, 8_000)}\n[subagent output truncated at 8000 chars]`
             : reply;
         return {
           content: [{ type: "text", text: capped || "(subagent returned no output)" }],
-          details: { subagent: true },
+          details: { subagent: true, slotLimit },
         };
       },
     });

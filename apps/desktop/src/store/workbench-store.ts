@@ -17,6 +17,7 @@ import type {
   SkillSummary,
   ThinkingLevel,
   TodoItem,
+  ToolProgressSnapshot,
   WorkspaceMediaItem,
   WorkspaceRecord,
 } from "@pi-workbench/shared";
@@ -48,6 +49,7 @@ export interface ActiveToolStatus {
   toolName: string;
   args: Record<string, unknown>;
   startedAt: number;
+  progress?: ToolProgressSnapshot;
 }
 
 interface WorkbenchStore {
@@ -554,16 +556,48 @@ export const useWorkbenchStore = create<WorkbenchStore>((set, get) => ({
         break;
       }
       case "chat.tool_start": {
+        const existing = get().activeTools.find((t) => t.toolCallId === ev.toolCallId);
+        if (existing) {
+          set({
+            activeTools: get().activeTools.map((t) =>
+              t.toolCallId === ev.toolCallId
+                ? { ...t, toolName: ev.toolName, args: ev.args }
+                : t,
+            ),
+          });
+        } else {
+          set({
+            activeTools: [
+              ...get().activeTools,
+              {
+                toolCallId: ev.toolCallId,
+                toolName: ev.toolName,
+                args: ev.args,
+                startedAt: Date.now(),
+              },
+            ],
+          });
+        }
+        break;
+      }
+      case "chat.tool_progress": {
+        const cur = get().activeTools;
+        const found = cur.some((t) => t.toolCallId === ev.toolCallId);
         set({
-          activeTools: [
-            ...get().activeTools,
-            {
-              toolCallId: ev.toolCallId,
-              toolName: ev.toolName,
-              args: ev.args,
-              startedAt: Date.now(),
-            },
-          ],
+          activeTools: found
+            ? cur.map((t) =>
+                t.toolCallId === ev.toolCallId ? { ...t, progress: ev.progress } : t,
+              )
+            : [
+                ...cur,
+                {
+                  toolCallId: ev.toolCallId,
+                  toolName: ev.toolName,
+                  args: {},
+                  startedAt: ev.progress.startedAt,
+                  progress: ev.progress,
+                },
+              ],
         });
         break;
       }

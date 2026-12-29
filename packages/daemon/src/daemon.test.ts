@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 import type { WorkspaceMediaItem } from "@pi-workbench/shared";
 import { clampThinkingLevel } from "@earendil-works/pi-ai";
 import {
+  SubagentSlotGate,
   applySessionDatePin,
   autoCompactThreshold,
   formatLocalYmd,
@@ -17,6 +19,7 @@ import {
   toChatBlocks,
 } from "./agent-session.js";
 import { loadWorkspaceMcpConfigs } from "./mcp-manager.js";
+import { probeServerSlots } from "./model-discovery.js";
 import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { WorkbenchDaemonServer } from "./server.js";
@@ -526,4 +529,153 @@ test("autoCompactThreshold and toAgentMessages compaction checkpoint reload work
   assert.equal(reloaded[1].role, "user");
   const secondText = (reloaded[1] as { content: Array<{ text?: string }> }).content[0].text;
   assert.equal(secondText, "post-compact turn");
+});
+
+test("SubagentSlotGate enforces 1-slot sequential FIFO, N-slot parallelism, and abort cleanup", async () => {
+  const gate = new SubagentSlotGate();
+  const order: string[] = [];
+  const queueEvents: Array<[string, number, number]> = [];
+
+  const rel1 = await gate.acquire(1);
+  order.push("start-1");
+  assert.equal(gate.activeCount, 1);
+
+  const ac2 = new AbortController();
+  const p2 = gate.acquire(1, ac2.signal, (pos, tot) => queueEvents.push(["2", pos, tot]));
+  const p3 = gate.acquire(1, undefined, (pos, tot) => queueEvents.push(["3", pos, tot]));
+  assert.equal(gate.queuedCount, 2);
+
+  // Abort #2 while queued; #3 should move to queue position 1
+  ac2.abort();
+  await assert.rejects(p2, /cancelled/i);
+  assert.equal(gate.queuedCount, 1);
+  assert.deepEqual(queueEvents[queueEvents.length - 1], ["3", 1, 1]);
+
+  rel1();
+  const rel3 = await p3;
+  order.push("start-3");
+  assert.equal(gate.activeCount, 1);
+  assert.equal(gate.queuedCount, 0);
+  rel3();
+  assert.equal(gate.activeCount, 0);
+  assert.deepEqual(order, ["start-1", "start-3"]);
+
+  // 2-slot mode allows 2 active simultaneously and queues the 3rd
+  const a = await gate.acquire(2);
+  const b = await gate.acquire(2);
+  assert.equal(gate.activeCount, 2);
+  let cEntered = false;
+  const cProm = gate.acquire(2).then((rel) => {
+    cEntered = true;
+    return rel;
+  });
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(cEntered, false);
+  assert.equal(gate.queuedCount, 1);
+  a();
+  const c = await cProm;
+  assert.equal(cEntered, true);
+  assert.equal(gate.activeCount, 2);
+  b();
+  c();
+  assert.equal(gate.activeCount, 0);
+});
+
+test("probeServerSlots detects /props total_slots, /slots array length, and Strata prefill status", async () => {
+  // Explicit override always wins
+  assert.deepEqual(
+    await probeServerSlots({
+      kind: "openai-compatible",
+      baseUrl: "http://127.0.0.1:9999/v1",
+      maxSlots: 3,
+    }),
+    { slots: 3, source: "configured" },
+  );
+  // Cloud providers allow parallel subagents
+  assert.deepEqual(
+    await probeServerSlots({ kind: "anthropic", baseUrl: "https://api.anthropic.com" }),
+    { slots: 4, source: "cloud" },
+  );
+
+  // Mock local server serving /props total_slots=2, then /slots fallback
+  let mode: "props" | "slots" | "none" = "props";
+  const srv = createServer((req, res) => {
+    if (mode === "props" && req.url === "/props") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ total_slots: 2, default_generation_settings: { n_ctx: 196608 } }));
+      return;
+    }
+    if (mode === "slots" && req.url === "/slots") {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify([{ id: 0 }, { id: 1 }, { id: 2 }]));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise<void>((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  try {
+    const addr = srv.address();
+    assert.ok(addr && typeof addr === "object");
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+
+    assert.deepEqual(await probeServerSlots({ kind: "openai-compatible", baseUrl }), {
+      slots: 2,
+      source: "props",
+    });
+    mode = "slots";
+    assert.deepEqual(await probeServerSlots({ kind: "openai-compatible", baseUrl }), {
+      slots: 3,
+      source: "slots",
+    });
+    mode = "none";
+    assert.deepEqual(await probeServerSlots({ kind: "openai-compatible", baseUrl }), {
+      slots: 1,
+      source: "default-local",
+    });
+  } finally {
+    await new Promise<void>((resolve) => srv.close(() => resolve()));
+  }
+
+  // PolyStrata /slots prefill formatting
+  assert.equal(
+    formatPrefillStatus({
+      modelId: "mistral-5-nano",
+      expectedTokens: 64_163,
+      elapsedSec: 31,
+      slot: {
+        id: 0,
+        is_processing: true,
+        phase: "reading the prompt",
+        prefill_done: 47_553,
+        prefill_total: 64_163,
+      },
+    }),
+    "Prefilling 47.6K / 64.2K tokens (74%) · 31s…",
+  );
+
+  // Slot-aware inspect_subagent tool description & toolCallId forwarding
+  let seenCallId = "";
+  const oneSlotTools = createWorkbenchTools({
+    workspaceDir: tmpdir(),
+    subagentSlotLimit: 1,
+    inspectSubagent: async (id) => {
+      seenCallId = id;
+      return "ok";
+    },
+  });
+  const sub1 = oneSlotTools.find((t) => t.name === "inspect_subagent");
+  assert.ok(sub1);
+  assert.match(sub1.description, /1 KV slot.*at most ONE/i);
+  await sub1.execute("call-abc", { task: "check" });
+  assert.equal(seenCallId, "call-abc");
+
+  const twoSlotTools = createWorkbenchTools({
+    workspaceDir: tmpdir(),
+    subagentSlotLimit: 2,
+    inspectSubagent: async () => "ok",
+  });
+  const sub2 = twoSlotTools.find((t) => t.name === "inspect_subagent");
+  assert.ok(sub2);
+  assert.match(sub2.description, /2 parallel KV slots.*up to 2/i);
 });

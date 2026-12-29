@@ -10,9 +10,12 @@ import type {
   PendingApproval,
   ProviderProfile,
   SessionRecord,
+  SubagentToolStep,
   TodoItem,
+  ToolProgressSnapshot,
 } from "@pi-workbench/shared";
 import type { McpManager } from "./mcp-manager.js";
+import { probeServerSlots } from "./model-discovery.js";
 import { buildPiModelBinding } from "./model-factory.js";
 import { loadProjectInstructions } from "./project-instructions.js";
 import { discoverSkills, formatSkillsPromptSection } from "./skills.js";
@@ -61,8 +64,137 @@ function formatTodoChecklist(todos: TodoItem[]): string {
 
 const MUTATING_TOOLS = new Set(["write", "edit", "edit_lines", "bash"]);
 const MAX_TRANSIENT_RETRIES = 3;
+const MAX_SUBAGENT_TURNS = 12;
+const SLOT_PROBE_CACHE_MS = 15_000;
 
-/** Origins known not to expose llama.cpp's `/slots` endpoint (e.g. Strata, vLLM, cloud). */
+/**
+ * Abort-aware FIFO concurrency gate that serializes subagents on 1-slot local
+ * backends and caps parallel subagents to the backend's detected slot count.
+ */
+export class SubagentSlotGate {
+  private active = 0;
+  private readonly waiters: Array<{
+    limit: number;
+    resolve: (release: () => void) => void;
+    reject: (err: Error) => void;
+    onQueueChange?: (position: number, total: number) => void;
+    cleanup: () => void;
+  }> = [];
+
+  get activeCount(): number {
+    return this.active;
+  }
+
+  get queuedCount(): number {
+    return this.waiters.length;
+  }
+
+  acquire(
+    limit: number,
+    signal?: AbortSignal,
+    onQueueChange?: (position: number, total: number) => void,
+  ): Promise<() => void> {
+    const cap = Math.max(1, Math.floor(limit));
+    if (signal?.aborted) {
+      return Promise.reject(new Error("Subagent cancelled while waiting for a slot."));
+    }
+    if (this.active < cap && this.waiters.length === 0) {
+      this.active += 1;
+      return Promise.resolve(this.makeRelease());
+    }
+
+    return new Promise<() => void>((resolve, reject) => {
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(entry);
+        if (idx >= 0) {
+          this.waiters.splice(idx, 1);
+          this.notifyQueuePositions();
+          this.drain();
+        }
+        reject(new Error("Subagent cancelled while waiting for a slot."));
+      };
+      const entry = {
+        limit: cap,
+        resolve,
+        reject,
+        onQueueChange,
+        cleanup: () => {
+          signal?.removeEventListener("abort", onAbort);
+        },
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      this.waiters.push(entry);
+      this.notifyQueuePositions();
+    });
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.active = Math.max(0, this.active - 1);
+      this.drain();
+    };
+  }
+
+  private drain(): void {
+    while (this.waiters.length > 0) {
+      const next = this.waiters[0];
+      if (this.active >= next.limit) break;
+      this.waiters.shift();
+      next.cleanup();
+      this.active += 1;
+      next.resolve(this.makeRelease());
+    }
+    this.notifyQueuePositions();
+  }
+
+  private notifyQueuePositions(): void {
+    const total = this.waiters.length;
+    for (let i = 0; i < total; i += 1) {
+      this.waiters[i].onQueueChange?.(i + 1, total);
+    }
+  }
+}
+
+const endpointSlotGates = new Map<string, SubagentSlotGate>();
+
+function getEndpointSlotGate(profile: Pick<ProviderProfile, "kind" | "baseUrl" | "id">): SubagentSlotGate {
+  let key = `${profile.kind}:${profile.id}`;
+  try {
+    if (profile.baseUrl) key = `${profile.kind}:${new URL(profile.baseUrl).origin}`;
+  } catch {
+    // Use profile id key fallback.
+  }
+  let gate = endpointSlotGates.get(key);
+  if (!gate) {
+    gate = new SubagentSlotGate();
+    endpointSlotGates.set(key, gate);
+  }
+  return gate;
+}
+
+function summarizeSubagentToolCall(toolName: string, args: unknown): string {
+  const a = (args && typeof args === "object" ? args : {}) as Record<string, unknown>;
+  if (toolName === "read") {
+    const p = String(a.path ?? "");
+    const off = typeof a.offset === "number" ? `:${a.offset}` : "";
+    const lim = typeof a.limit === "number" ? ` (+${a.limit})` : "";
+    return `${p}${off}${lim}`.trim() || "file";
+  }
+  if (toolName === "grep") {
+    const pat = String(a.pattern ?? "");
+    const p = a.path ? ` in ${String(a.path)}` : "";
+    return `/${pat}/${p}`.slice(0, 120);
+  }
+  if (toolName === "bash") {
+    return String(a.command ?? "").replace(/\s+/g, " ").trim().slice(0, 120) || "command";
+  }
+  return JSON.stringify(a).slice(0, 100);
+}
+
+/** Origins known not to expose `/slots` (e.g. vLLM, cloud). */
 const slotsUnsupportedOrigins = new Set<string>();
 
 export function isLocalEndpoint(baseUrl: string): boolean {
@@ -103,6 +235,11 @@ export interface LlamaSlotInfo {
   n_prompt_tokens?: number;
   n_prompt_tokens_processed?: number;
   n_prompt_tokens_cache?: number;
+  /** PolyStrata `/slots` fields */
+  phase?: string;
+  prefill_done?: number;
+  prefill_total?: number;
+  queued_requests?: number;
   next_token?: Array<{ n_decoded?: number }>;
 }
 
@@ -115,6 +252,13 @@ export function formatPrefillStatus(params: {
   const { modelId, expectedTokens, elapsedSec, slot } = params;
   const elapsed = elapsedSec > 0 ? ` · ${elapsedSec}s` : "";
   if (slot && slot.is_processing) {
+    // PolyStrata `/slots` exposes prefill_done / prefill_total / phase directly
+    const sTotal = slot.prefill_total ?? 0;
+    const sDone = slot.prefill_done ?? 0;
+    if (sTotal > 0 && (slot.phase === "reading the prompt" || sDone < sTotal)) {
+      const pct = Math.min(99, Math.round((sDone / sTotal) * 100));
+      return `Prefilling ${fmtTokK(sDone)} / ${fmtTokK(sTotal)} tokens (${pct}%)${elapsed}…`;
+    }
     const decoded = slot.next_token?.[0]?.n_decoded ?? 0;
     const processed = slot.n_prompt_tokens_processed ?? 0;
     const cached = slot.n_prompt_tokens_cache ?? 0;
@@ -189,9 +333,13 @@ async function pollLlamaPrefillSlot(baseUrl: string): Promise<LlamaSlotInfo | nu
       slotsUnsupportedOrigins.add(origin);
       return null;
     }
-    const active = (data as LlamaSlotInfo[]).find(
-      (s) => s && s.is_processing === true && (s.next_token?.[0]?.n_decoded ?? 0) === 0,
-    );
+    const active = (data as LlamaSlotInfo[]).find((s) => {
+      if (!s || s.is_processing !== true) return false;
+      if ((s.prefill_total ?? 0) > 0 && (s.phase === "reading the prompt" || (s.prefill_done ?? 0) < (s.prefill_total ?? 0))) {
+        return true;
+      }
+      return (s.next_token?.[0]?.n_decoded ?? 0) === 0;
+    });
     return active ?? null;
   } catch {
     return null;
@@ -281,7 +429,11 @@ function measureWireMessages(messages: unknown[]): { messageCount: number; total
   return { messageCount: messages.length, totalChars };
 }
 
-function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
+function buildSystemPrompt(
+  workspaceDir: string,
+  globalDataDir: string,
+  slotLimit = 1,
+): {
   prompt: string;
   instructionSources: string[];
 } {
@@ -292,12 +444,18 @@ function buildSystemPrompt(workspaceDir: string, globalDataDir: string): {
       ? "Host OS: Windows (`bash` tool runs cmd.exe; use Windows/PowerShell commands rather than POSIX utilities)."
       : `Host OS: ${host.platform} (\`bash\` tool runs ${host.shellLabel}).`;
 
+  const slots = Math.max(1, Math.floor(slotLimit));
+  const subagentRule =
+    slots <= 1
+      ? "Backend concurrency: 1 KV slot. Prefer direct `read`/`grep` for 1-3 small files; when using `inspect_subagent` for large files or broad exploration, invoke at most ONE `inspect_subagent` per turn (sequentially) so subagents do not thrash the KV cache."
+      : `Backend concurrency: ${slots} parallel KV slots. Use \`inspect_subagent\` (up to ${slots} in parallel) when you need to read/search multiple large files or codebase areas without crowding your main context.`;
+
   const base = [
     `You are an autonomous local engineering assistant operating in workspace: ${workspaceDir}.`,
     shellNote,
     "Inspect files before editing, make focused verified changes, and use `edit` or `edit_lines` instead of rewriting large files.",
     "Use `todo_write` on multi-step tasks to track progress cleanly.",
-    "Use `inspect_subagent` when you need to read/search multiple large files or logs without crowding your main context.",
+    subagentRule,
     "Keep shell commands concise and inspect errors directly before retrying.",
     "When done, summarize what you changed, created, and verified with exact file paths.",
   ].join("\n");
@@ -470,6 +628,10 @@ export class SessionController {
   private lastLoopMessages: AgentMessage[] | null = null;
   private previousCheckpointEvidence: EvidenceRecord[] = [];
   private waitStatusTimer: ReturnType<typeof setInterval> | null = null;
+  private currentSlotLimit = 1;
+  private appliedSlotLimit: number | null = null;
+  private slotLimitProfileKey = "";
+  private slotLimitProbedAt = 0;
   private readonly pendingApprovals = new Map<
     string,
     { approval: PendingApproval; resolve: (approved: boolean) => void }
@@ -607,65 +769,303 @@ export class SessionController {
     return { session, workspaceDir: effectiveDir, profile };
   }
 
+  private async resolveSlotLimit(profile: ProviderProfile): Promise<number> {
+    const key = `${profile.id}|${profile.kind}|${profile.baseUrl}|${profile.maxSlots ?? 0}`;
+    const now = Date.now();
+    if (key === this.slotLimitProfileKey && now - this.slotLimitProbedAt < SLOT_PROBE_CACHE_MS) {
+      return this.currentSlotLimit;
+    }
+    const probed = await probeServerSlots(profile);
+    this.currentSlotLimit = Math.max(1, probed.slots);
+    this.slotLimitProfileKey = key;
+    this.slotLimitProbedAt = now;
+    return this.currentSlotLimit;
+  }
+
   private async runInspectSubagent(
+    toolCallId: string,
     task: string,
     paths?: string[],
     signal?: AbortSignal,
   ): Promise<string> {
     const { session, workspaceDir, profile } = this.getSessionAndWorkspace();
-    const { models, model } = buildPiModelBinding(profile);
-    const readOnlyTools = createWorkbenchTools({ workspaceDir, readOnly: true });
+    const slotLimit = await this.resolveSlotLimit(profile);
+    const gate = getEndpointSlotGate(profile);
+    const startedAt = Date.now();
+    const steps: SubagentToolStep[] = [];
+    const stepStarted = new Map<string, number>();
+    let phase: ToolProgressSnapshot["phase"] = "queued";
+    let statusText =
+      slotLimit <= 1 ? "Waiting for single server slot…" : `Waiting for free slot (${slotLimit}-slot backend)…`;
+    let turn = 0;
+    let queuePosition: number | undefined;
+    let queueTotal: number | undefined;
+    let thinkingChars = 0;
+    let textChars = 0;
+    let inputTokens = 0;
+    let outputTokens = 0;
+    let cacheReadTokens = 0;
+    let latestSnippet = "";
+    let turnStartedAt = startedAt;
+    let lastEmitAt = 0;
+    let trailingTimer: ReturnType<typeof setTimeout> | null = null;
+    let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    let finished = false;
 
-    const subPrompt =
-      `Read-only inspection task (workspace: ${workspaceDir}):\n${task.trim()}` +
-      (paths && paths.length > 0
-        ? `\n\nFocus paths:\n${paths.slice(0, 20).map((p) => `- ${p}`).join("\n")}`
-        : "") +
-      `\n\nReturn a concise, exact summary with source file paths and line numbers. Do not modify files.`;
-
-    const sub = new Agent({
-      sessionId: `${this.sessionId}-sub-${randomUUID().slice(0, 6)}`,
-      initialState: {
-        systemPrompt: `You are a read-only inspection subagent in ${workspaceDir}. Use read, grep, and read-only bash to extract exact facts cleanly.`,
-        model,
-        thinkingLevel: session.thinkingLevel === "off" ? "off" : "medium",
-        tools: readOnlyTools,
-      },
-      streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
-    });
-
-    let lastText = "";
-    const onAbort = () => sub.abort();
-    signal?.addEventListener("abort", onAbort, { once: true });
-    const unsub = sub.subscribe((ev) => {
-      if (ev.type === "message_end" && ev.message.role === "assistant") {
-        const text = toChatBlocks(ev.message.content)
-          .filter((b) => b.type === "text" && b.text)
-          .map((b) => b.text)
-          .join("\n")
-          .trim();
-        if (text && ev.message.stopReason === "stop") lastText = text;
+    const emitNow = () => {
+      if (finished) return;
+      if (trailingTimer) {
+        clearTimeout(trailingTimer);
+        trailingTimer = null;
       }
-    });
+      lastEmitAt = Date.now();
+      this.emit({
+        type: "chat.tool_progress",
+        sessionId: this.sessionId,
+        toolCallId,
+        toolName: "inspect_subagent",
+        progress: {
+          phase,
+          statusText,
+          ...(turn > 0 ? { turn, maxTurns: MAX_SUBAGENT_TURNS } : {}),
+          slotLimit,
+          ...(phase === "queued" && queuePosition !== undefined ? { queuePosition, queueTotal } : {}),
+          startedAt,
+          elapsedSec: Math.max(0, Math.floor((Date.now() - startedAt) / 1000)),
+          ...(thinkingChars > 0 ? { thinkingChars } : {}),
+          ...(textChars > 0 ? { textChars } : {}),
+          ...(inputTokens > 0 ? { inputTokens } : {}),
+          ...(outputTokens > 0 ? { outputTokens } : {}),
+          ...(cacheReadTokens > 0 ? { cacheReadTokens } : {}),
+          ...(steps.length > 0 ? { steps: steps.map((s) => ({ ...s })) } : {}),
+          ...(latestSnippet ? { latestSnippet } : {}),
+        },
+      });
+    };
 
+    const emitThrottled = () => {
+      if (finished) return;
+      const elapsed = Date.now() - lastEmitAt;
+      if (elapsed >= 250) {
+        emitNow();
+      } else if (!trailingTimer) {
+        trailingTimer = setTimeout(emitNow, 250 - elapsed);
+      }
+    };
+
+    let pollingSlot = false;
+    heartbeatTimer = setInterval(() => {
+      if (finished) return;
+      if (phase === "prefilling" && !pollingSlot && Date.now() - turnStartedAt >= 2000) {
+        pollingSlot = true;
+        void (async () => {
+          try {
+            const slot = await pollLlamaPrefillSlot(profile.baseUrl);
+            if (finished || phase !== "prefilling") return;
+            const turnElapsed = Math.max(1, Math.floor((Date.now() - turnStartedAt) / 1000));
+            if (slot) {
+              statusText = formatPrefillStatus({
+                modelId: profile.modelId,
+                expectedTokens: Math.max(inputTokens, 0),
+                elapsedSec: turnElapsed,
+                slot,
+              });
+            } else {
+              statusText = `Prefilling turn ${Math.max(1, turn)} · ${turnElapsed}s…`;
+            }
+            emitNow();
+          } finally {
+            pollingSlot = false;
+          }
+        })();
+        return;
+      }
+      emitNow();
+    }, 1500);
+
+    let release: (() => void) | null = null;
     try {
-      await sub.prompt(subPrompt);
-      await sub.waitForIdle();
+      release = await gate.acquire(slotLimit, signal, (pos, total) => {
+        phase = "queued";
+        queuePosition = pos;
+        queueTotal = total;
+        statusText =
+          slotLimit <= 1
+            ? `Queued #${pos} of ${total} · waiting for 1-slot backend`
+            : `Queued #${pos} of ${total} · ${slotLimit} parallel slots busy`;
+        emitNow();
+      });
+
+      queuePosition = undefined;
+      queueTotal = undefined;
+      phase = "prefilling";
+      turn = 1;
+      turnStartedAt = Date.now();
+      statusText = "Starting read-only inspection…";
+      emitNow();
+
+      const { models, model } = buildPiModelBinding(profile);
+      const readOnlyTools = createWorkbenchTools({ workspaceDir, readOnly: true });
+
+      const subPrompt =
+        `Read-only inspection task (workspace: ${workspaceDir}):\n${task.trim()}` +
+        (paths && paths.length > 0
+          ? `\n\nFocus paths:\n${paths.slice(0, 20).map((p) => `- ${p}`).join("\n")}`
+          : "") +
+        `\n\nReturn a concise, exact summary with source file paths and line numbers. Do not modify files.`;
+
+      let subTurnCount = 0;
+      const sub = new Agent({
+        sessionId: `${this.sessionId}-sub-${randomUUID().slice(0, 6)}`,
+        initialState: {
+          systemPrompt: `You are a read-only inspection subagent in ${workspaceDir}. Use read, grep, and read-only bash to extract exact facts cleanly. Keep exploration focused and summarize concisely.`,
+          model,
+          thinkingLevel: session.thinkingLevel === "off" ? "off" : "medium",
+          tools: readOnlyTools,
+        },
+        streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
+        onPayload: async (payload) => applySessionDatePin(payload, profile, session.createdAt),
+        beforeToolCall: async () => {
+          if (subTurnCount >= MAX_SUBAGENT_TURNS) {
+            return {
+              block: true,
+              reason: `Subagent reached max turn limit (${MAX_SUBAGENT_TURNS}). Stop calling tools and write your concise source-cited summary now with what you already gathered.`,
+            };
+          }
+          return undefined;
+        },
+      });
+
+      let lastText = "";
+      let fallbackText = "";
+      let lastThinking = "";
+      let lastError = "";
+      let lastStopReason = "";
+      let rawSnippetBuf = "";
+      const onAbort = () => sub.abort();
+      signal?.addEventListener("abort", onAbort, { once: true });
+
+      const unsub = sub.subscribe((ev) => {
+        if (ev.type === "turn_start") {
+          subTurnCount += 1;
+          turn = subTurnCount;
+          turnStartedAt = Date.now();
+          phase = "prefilling";
+          thinkingChars = 0;
+          textChars = 0;
+          rawSnippetBuf = "";
+          latestSnippet = "";
+          statusText = `Prefilling turn ${turn}/${MAX_SUBAGENT_TURNS}…`;
+          emitNow();
+        } else if (ev.type === "message_update" && ev.message.role === "assistant") {
+          const ae = ev.assistantMessageEvent;
+          if (ae.type === "thinking_delta" && ae.delta) {
+            phase = "thinking";
+            thinkingChars += ae.delta.length;
+            rawSnippetBuf = (rawSnippetBuf + ae.delta).slice(-240);
+            latestSnippet = rawSnippetBuf.replace(/\s+/g, " ").trim().slice(-140);
+            statusText = `Thinking (${thinkingChars.toLocaleString()} chars)…`;
+            emitThrottled();
+          } else if (ae.type === "text_delta" && ae.delta) {
+            if (phase !== "writing") rawSnippetBuf = "";
+            phase = "writing";
+            textChars += ae.delta.length;
+            rawSnippetBuf = (rawSnippetBuf + ae.delta).slice(-240);
+            latestSnippet = rawSnippetBuf.replace(/\s+/g, " ").trim().slice(-140);
+            statusText = `Writing summary (${textChars.toLocaleString()} chars)…`;
+            emitThrottled();
+          }
+        } else if (ev.type === "tool_execution_start") {
+          phase = "tool";
+          const summary = summarizeSubagentToolCall(ev.toolName, ev.args);
+          stepStarted.set(ev.toolCallId, Date.now());
+          steps.push({
+            toolCallId: ev.toolCallId,
+            toolName: ev.toolName,
+            summary,
+            status: "running",
+          });
+          if (steps.length > 24) steps.shift();
+          statusText = `Running ${ev.toolName}: ${summary}`;
+          emitNow();
+        } else if (ev.type === "tool_execution_end") {
+          const st = steps.find((s) => s.toolCallId === ev.toolCallId);
+          const t0 = stepStarted.get(ev.toolCallId);
+          if (st) {
+            st.status = ev.isError ? "error" : "done";
+            if (t0 !== undefined) st.elapsedMs = Math.max(0, Date.now() - t0);
+          }
+          stepStarted.delete(ev.toolCallId);
+          const stillRunning = steps.some((s) => s.status === "running");
+          if (!stillRunning) {
+            phase = "prefilling";
+            turnStartedAt = Date.now();
+            statusText = `Processing ${ev.toolName} result…`;
+          }
+          emitNow();
+        } else if (ev.type === "message_end" && ev.message.role === "assistant") {
+          const u = ev.message.usage;
+          if (u) {
+            inputTokens = (u.input ?? 0) + (u.cacheRead ?? 0) + (u.cacheWrite ?? 0);
+            outputTokens += u.output ?? 0;
+            cacheReadTokens = u.cacheRead ?? 0;
+          }
+          const blocks = toChatBlocks(ev.message.content);
+          const text = blocks
+            .filter((b) => b.type === "text" && b.text)
+            .map((b) => b.text)
+            .join("\n")
+            .trim();
+          const thinking = blocks
+            .filter((b) => b.type === "thinking" && b.thinking)
+            .map((b) => b.thinking)
+            .join("\n")
+            .trim();
+          lastStopReason = ev.message.stopReason ?? "";
+          if (ev.message.stopReason === "error" && ev.message.errorMessage) {
+            lastError = ev.message.errorMessage;
+          }
+          if (thinking) lastThinking = thinking;
+          if (text) {
+            fallbackText = text;
+            if (ev.message.stopReason === "stop") lastText = text;
+          }
+          emitNow();
+        }
+      });
+
+      try {
+        await sub.prompt(subPrompt);
+        await sub.waitForIdle();
+      } finally {
+        unsub();
+        signal?.removeEventListener("abort", onAbort);
+      }
+      if (lastText) return lastText;
+      if (fallbackText) return fallbackText;
+      if (lastError) return `[subagent error (${lastStopReason || "error"}): ${lastError}]`;
+      if (lastThinking) {
+        return `[subagent stopped (${lastStopReason || "no_text"}) before final summary; reasoning excerpt:]\n${lastThinking.slice(-3000)}`;
+      }
+      return `(subagent returned no text; stopReason=${lastStopReason || "unknown"}, turns=${subTurnCount})`;
     } finally {
-      unsub();
-      signal?.removeEventListener("abort", onAbort);
+      finished = true;
+      if (trailingTimer) clearTimeout(trailingTimer);
+      if (heartbeatTimer) clearInterval(heartbeatTimer);
+      release?.();
     }
-    return lastText || "(subagent returned no text)";
   }
 
-  private buildFullToolList(workspaceDir: string) {
+  private buildFullToolList(workspaceDir: string, slotLimit = this.currentSlotLimit) {
     const builtin = createWorkbenchTools({
       workspaceDir,
+      subagentSlotLimit: slotLimit,
       onTodosUpdated: (todos) => {
         this.storage.saveTodos(this.sessionId, todos);
         this.emit({ type: "todos.updated", sessionId: this.sessionId, todos });
       },
-      inspectSubagent: (task, paths, signal) => this.runInspectSubagent(task, paths, signal),
+      inspectSubagent: (toolCallId, task, paths, signal) =>
+        this.runInspectSubagent(toolCallId, task, paths, signal),
     });
     const mcpTools = this.mcpManager.buildAgentTools();
     return [...builtin, ...mcpTools];
@@ -740,6 +1140,8 @@ export class SessionController {
     const ac = new AbortController();
     this.activeAbort = ac;
     try {
+      const { profile: activeProfile } = this.getSessionAndWorkspace();
+      await this.resolveSlotLimit(activeProfile);
       const { agent } = this.ensureAgent();
       if (agent.state.messages.length < 2) return false;
       const compacted = await this.performCompaction(ac.signal, "manual", agent.state.messages);
@@ -942,15 +1344,20 @@ export class SessionController {
     const { session, workspaceDir, profile } = this.getSessionAndWorkspace();
     const { models, model, api } = buildPiModelBinding(profile);
 
-    if (this.agent) {
+    if (this.agent && this.appliedSlotLimit === this.currentSlotLimit) {
       this.agent.state.model = model;
       this.agent.state.thinkingLevel = session.thinkingLevel === "off" ? "off" : session.thinkingLevel;
-      this.agent.state.tools = this.buildFullToolList(workspaceDir);
+      this.agent.state.tools = this.buildFullToolList(workspaceDir, this.currentSlotLimit);
       return { agent: this.agent, session, workspaceDir, profile };
     }
 
-    const { prompt: sysPrompt } = buildSystemPrompt(workspaceDir, this.storage.dataDir);
-    const tools = this.buildFullToolList(workspaceDir);
+    const { prompt: sysPrompt } = buildSystemPrompt(
+      workspaceDir,
+      this.storage.dataDir,
+      this.currentSlotLimit,
+    );
+    this.appliedSlotLimit = this.currentSlotLimit;
+    const tools = this.buildFullToolList(workspaceDir, this.currentSlotLimit);
     const history = this.storage.loadMessages(this.sessionId);
     const initialMessages = toAgentMessages(history, profile, api);
 
@@ -1105,6 +1512,8 @@ export class SessionController {
     });
 
     try {
+      const { profile: activeProfile } = this.getSessionAndWorkspace();
+      await this.resolveSlotLimit(activeProfile);
       const { agent } = this.ensureAgent();
       const userBlocks: ChatContentBlock[] = [{ type: "text", text: prompt }];
       const imageInputs: ImageContent[] = [];

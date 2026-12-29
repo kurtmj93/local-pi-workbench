@@ -104,6 +104,10 @@ function writeJson(filePath: string, value: unknown): void {
 }
 
 function sanitizeProfile(raw: ProviderProfile): ProviderProfile {
+  const maxSlots =
+    typeof raw.maxSlots === "number" && Number.isFinite(raw.maxSlots) && raw.maxSlots >= 1
+      ? Math.min(32, Math.floor(raw.maxSlots))
+      : undefined;
   return {
     id: raw.id,
     name: raw.name,
@@ -113,6 +117,7 @@ function sanitizeProfile(raw: ProviderProfile): ProviderProfile {
     modelId: raw.modelId,
     contextWindow: raw.contextWindow,
     maxTokens: raw.maxTokens,
+    ...(maxSlots !== undefined ? { maxSlots } : {}),
     supportsImages: raw.supportsImages,
     supportsReasoning: raw.supportsReasoning,
     defaultThinking: raw.defaultThinking,

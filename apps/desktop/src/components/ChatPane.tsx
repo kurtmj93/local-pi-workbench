@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   ChevronRight,
+  Clock,
   Cpu,
   GitBranch,
   ListTodo,
@@ -15,8 +16,197 @@ import {
   X,
 } from "lucide-react";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useStreamingStore, useWorkbenchStore } from "../store/workbench-store";
+import {
+  type ActiveToolStatus,
+  useStreamingStore,
+  useWorkbenchStore,
+} from "../store/workbench-store";
 import { MarkdownView } from "./MarkdownView";
+
+function formatDuration(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}m ${String(rem).padStart(2, "0")}s`;
+}
+
+function formatTokShort(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`;
+  return String(Math.max(0, Math.round(n)));
+}
+
+const SubagentActivityCard = memo(function SubagentActivityCard({
+  tool,
+}: {
+  tool: ActiveToolStatus;
+}) {
+  const [open, setOpen] = useState(true);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const progress = tool.progress;
+  const startedAt = progress?.startedAt ?? tool.startedAt;
+
+  useEffect(() => {
+    const id = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, []);
+
+  const elapsedSec = Math.max(
+    progress?.elapsedSec ?? 0,
+    Math.floor((nowMs - startedAt) / 1000),
+  );
+  const phase = progress?.phase ?? "prefilling";
+  const isQueued = phase === "queued";
+  const taskText =
+    typeof tool.args?.task === "string" && tool.args.task.trim()
+      ? tool.args.task.trim()
+      : JSON.stringify(tool.args).slice(0, 180);
+  const focusPaths = Array.isArray(tool.args?.paths)
+    ? tool.args.paths.filter((p): p is string => typeof p === "string").slice(0, 6)
+    : [];
+  const steps = progress?.steps ?? [];
+  const cacheHitPct =
+    progress?.inputTokens && progress.inputTokens > 0 && progress.cacheReadTokens
+      ? Math.round((progress.cacheReadTokens / progress.inputTokens) * 100)
+      : null;
+
+  const phaseStyle = isQueued
+    ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+    : phase === "thinking"
+      ? "border-purple-500/40 bg-purple-500/15 text-purple-200"
+      : phase === "tool"
+        ? "border-sky-500/40 bg-sky-500/15 text-sky-200"
+        : phase === "writing"
+          ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-200"
+          : "border-zinc-700 bg-zinc-800/80 text-zinc-200";
+
+  const phaseLabel = isQueued
+    ? progress?.queuePosition && progress?.queueTotal
+      ? `Queued #${progress.queuePosition}/${progress.queueTotal}`
+      : "Queued"
+    : phase === "prefilling"
+      ? "Prefilling"
+      : phase === "thinking"
+        ? "Thinking"
+        : phase === "tool"
+          ? "Inspecting"
+          : "Writing";
+
+  return (
+    <div
+      className={`rounded-xl border text-xs ${
+        isQueued
+          ? "border-amber-500/35 bg-amber-950/15"
+          : "border-sky-500/35 bg-zinc-900/90"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left hover:bg-zinc-800/40"
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+          )}
+          {isQueued ? (
+            <Clock className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          ) : (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-sky-400" />
+          )}
+          <span className="font-mono font-semibold text-zinc-100">inspect_subagent</span>
+          <span className={`rounded-full border px-2 py-0.5 font-mono text-[10px] ${phaseStyle}`}>
+            {phaseLabel}
+          </span>
+          {progress?.slotLimit !== undefined && (
+            <span className="rounded border border-zinc-700 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+              {progress.slotLimit === 1 ? "1-slot" : `${progress.slotLimit}-slot`}
+            </span>
+          )}
+          {progress?.turn !== undefined && (
+            <span className="font-mono text-[10px] text-zinc-400">
+              Turn {progress.turn}
+              {progress.maxTurns ? `/${progress.maxTurns}` : ""}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-2 font-mono text-[10px] text-zinc-400">
+          {progress?.inputTokens ? (
+            <span>
+              {formatTokShort(progress.inputTokens)} in
+              {cacheHitPct !== null ? ` (${cacheHitPct}% cache)` : ""}
+            </span>
+          ) : null}
+          <span className="text-zinc-300">{formatDuration(elapsedSec)}</span>
+        </div>
+      </button>
+
+      <div className="border-t border-zinc-800/80 px-3 py-2">
+        <div className="line-clamp-2 text-[11px] text-zinc-200">{taskText}</div>
+        {focusPaths.length > 0 && (
+          <div className="mt-1.5 flex flex-wrap gap-1">
+            {focusPaths.map((p) => (
+              <span
+                key={p}
+                className="rounded border border-zinc-800 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
+              >
+                {p}
+              </span>
+            ))}
+          </div>
+        )}
+        <div className="mt-1.5 font-mono text-[11px] text-sky-300/90">
+          {progress?.statusText ?? "Starting read-only subagent…"}
+        </div>
+
+        {open && (steps.length > 0 || progress?.latestSnippet) && (
+          <div className="mt-2 space-y-1.5 border-t border-zinc-800/80 pt-2">
+            {steps.length > 0 && (
+              <div className="max-h-36 space-y-1 overflow-y-auto pr-1">
+                {steps.map((st) => (
+                  <div
+                    key={st.toolCallId}
+                    className="flex items-center justify-between gap-2 font-mono text-[10px]"
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      {st.status === "running" ? (
+                        <Loader2 className="h-3 w-3 shrink-0 animate-spin text-sky-400" />
+                      ) : st.status === "error" ? (
+                        <X className="h-3 w-3 shrink-0 text-rose-400" />
+                      ) : (
+                        <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                      )}
+                      <span className="shrink-0 font-semibold text-zinc-300">{st.toolName}</span>
+                      <span className="truncate text-zinc-400">{st.summary}</span>
+                    </div>
+                    {st.elapsedMs !== undefined && (
+                      <span className="shrink-0 text-zinc-500">
+                        {st.elapsedMs >= 1000
+                          ? `${(st.elapsedMs / 1000).toFixed(1)}s`
+                          : `${st.elapsedMs}ms`}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            {progress?.latestSnippet && (
+              <div className="truncate rounded border border-zinc-800/90 bg-zinc-950/80 px-2 py-1 font-mono text-[10px] text-zinc-400">
+                <span className="mr-1.5 text-zinc-500">
+                  {phase === "thinking" ? "thought:" : "draft:"}
+                </span>
+                {progress.latestSnippet}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+});
 
 const ThinkingBlock = memo(function ThinkingBlock({
   text,
@@ -409,18 +599,22 @@ export function ChatPane() {
 
           <StreamingBubble onGrow={stickToBottom} />
 
-          {activeTools.map((t) => (
-            <div
-              key={t.toolCallId}
-              className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 font-mono text-xs text-zinc-300"
-            >
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-              <span className="font-semibold text-amber-300">{t.toolName}</span>
-              <span className="truncate text-zinc-400">
-                {JSON.stringify(t.args).slice(0, 140)}
-              </span>
-            </div>
-          ))}
+          {activeTools.map((t) =>
+            t.toolName === "inspect_subagent" ? (
+              <SubagentActivityCard key={t.toolCallId} tool={t} />
+            ) : (
+              <div
+                key={t.toolCallId}
+                className="flex items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-900/80 px-3 py-2 font-mono text-xs text-zinc-300"
+              >
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
+                <span className="font-semibold text-amber-300">{t.toolName}</span>
+                <span className="truncate text-zinc-400">
+                  {JSON.stringify(t.args).slice(0, 140)}
+                </span>
+              </div>
+            ),
+          )}
 
           {pendingApprovals.map((app) => (
             <div

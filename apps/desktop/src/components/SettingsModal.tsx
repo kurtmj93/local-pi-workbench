@@ -346,8 +346,15 @@ export function SettingsModal() {
                               }`}
                             >
                               {m.id}
-                              {m.contextWindow
-                                ? ` (${Math.round(m.contextWindow / 1024)}K)`
+                              {m.contextWindow || m.totalSlots
+                                ? ` (${[
+                                    m.contextWindow ? `${Math.round(m.contextWindow / 1024)}K` : "",
+                                    m.totalSlots
+                                      ? `${m.totalSlots} ${m.totalSlots === 1 ? "slot" : "slots"}`
+                                      : "",
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · ")})`
                                 : ""}
                             </button>
                           ))}
@@ -401,6 +408,23 @@ export function SettingsModal() {
                         <option value="high">High</option>
                         <option value="xhigh">Max</option>
                       </select>
+                    </label>
+                    <label className="col-span-2 block">
+                      <span className="text-zinc-400">
+                        Max Parallel KV Slots (0 = Auto-detect via /props &amp; /slots)
+                      </span>
+                      <NumericInput
+                        min={0}
+                        max={32}
+                        value={selected.maxSlots ?? 0}
+                        onCommit={(v) => updateProfile({ maxSlots: v > 0 ? v : undefined })}
+                        placeholder="0 (auto)"
+                        className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 font-mono text-zinc-100"
+                      />
+                      <span className="mt-1 block text-[11px] text-zinc-500">
+                        Controls `inspect_subagent` concurrency: 1-slot local servers run subagents
+                        sequentially; 2+ slot servers allow parallel subagents up to the slot count.
+                      </span>
                     </label>
                   </div>
                 </div>

@@ -15,6 +15,8 @@ export interface ProviderProfile {
   modelId: string;
   contextWindow: number;
   maxTokens: number;
+  /** Optional explicit parallel KV slot count (undefined or 0 = auto-detect via /props or /slots). */
+  maxSlots?: number;
   supportsImages: boolean;
   supportsReasoning: boolean;
   defaultThinking: ThinkingLevel;
@@ -24,6 +26,7 @@ export interface DiscoveredModel {
   id: string;
   name?: string;
   contextWindow?: number;
+  totalSlots?: number;
 }
 
 export type McpTransportKind = "stdio" | "http";
@@ -176,6 +179,33 @@ export interface RpcResponse {
   error?: { code: string; message: string };
 }
 
+export interface SubagentToolStep {
+  toolCallId: string;
+  toolName: string;
+  summary: string;
+  status: "running" | "done" | "error";
+  elapsedMs?: number;
+}
+
+export interface ToolProgressSnapshot {
+  phase: "queued" | "prefilling" | "thinking" | "tool" | "writing";
+  statusText: string;
+  turn?: number;
+  maxTurns?: number;
+  slotLimit?: number;
+  queuePosition?: number;
+  queueTotal?: number;
+  startedAt: number;
+  elapsedSec: number;
+  thinkingChars?: number;
+  textChars?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  steps?: SubagentToolStep[];
+  latestSnippet?: string;
+}
+
 /** Push event envelope (Daemon -> Client). */
 export type DaemonEvent =
   | {
@@ -202,6 +232,13 @@ export type DaemonEvent =
       toolCallId: string;
       toolName: string;
       args: Record<string, unknown>;
+    }
+  | {
+      type: "chat.tool_progress";
+      sessionId: string;
+      toolCallId: string;
+      toolName: string;
+      progress: ToolProgressSnapshot;
     }
   | {
       type: "chat.tool_end";
