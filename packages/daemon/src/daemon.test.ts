@@ -13,6 +13,7 @@ import {
   formatPrefillStatus,
   isLocalEndpoint,
   parseTransientRetryDelayMs,
+  sanitizeConversationTurns,
   toAgentMessages,
   toChatBlocks,
 } from "./agent-session.js";
@@ -515,12 +516,71 @@ test("autoCompactThreshold and toAgentMessages compaction checkpoint reload work
     dummyProfile,
     "openai-completions",
   );
-  // Pre-compaction messages are skipped; checkpoint becomes opening user msg followed by post-compact turn
-  assert.equal(reloaded.length, 2);
-  assert.equal(reloaded[0].role, "user");
+  // Pre-compaction messages are skipped; checkpoint becomes opening user msg bridged cleanly before post-compact turn
+  assert.deepEqual(
+    reloaded.map((m) => m.role),
+    ["user", "assistant", "user"],
+  );
   const firstText = (reloaded[0] as { content: Array<{ text?: string }> }).content[0].text;
   assert.match(firstText ?? "", /Compaction Checkpoint #1/);
-  assert.equal(reloaded[1].role, "user");
-  const secondText = (reloaded[1] as { content: Array<{ text?: string }> }).content[0].text;
+  const secondText = (reloaded[2] as { content: Array<{ text?: string }> }).content[0].text;
   assert.equal(secondText, "post-compact turn");
+});
+
+test("sanitizeConversationTurns repairs midstream abort after toolResult and consecutive user turns after errors", () => {
+  const dummyProfile = {
+    id: "m5",
+    name: "Mistral 5 Nano",
+    kind: "openai-compatible" as const,
+    baseUrl: "http://127.0.0.1:8085/v1",
+    apiKey: "local",
+    modelId: "mistral-5-nano",
+    contextWindow: 262_144,
+    maxTokens: 16_384,
+    supportsImages: true,
+    supportsReasoning: true,
+    defaultThinking: "high" as const,
+  };
+
+  // Exact failure sequence: user -> assistant(toolCall) -> toolResult(aborted) -> empty aborted assistant -> user -> error assistant -> user
+  const repaired = toAgentMessages(
+    [
+      { id: "u0", role: "user", timestamp: 1, content: [{ type: "text", text: "Find Karl" }] },
+      {
+        id: "a1",
+        role: "assistant",
+        timestamp: 2,
+        content: [{ type: "toolCall", toolCallId: "tc1", toolName: "bash", args: { command: "grep" } }],
+      },
+      {
+        id: "tr1",
+        role: "toolResult",
+        toolCallId: "tc1",
+        toolName: "bash",
+        timestamp: 3,
+        content: [{ type: "text", text: "Exit code: 130" }],
+      },
+      { id: "a2", role: "assistant", timestamp: 4, content: [] },
+      { id: "u1", role: "user", timestamp: 5, content: [{ type: "text", text: "It was Karl" }] },
+      {
+        id: "a3",
+        role: "assistant",
+        timestamp: 6,
+        content: [{ type: "text", text: "\n[Model error: 400: role alternation]" }],
+      },
+      { id: "u2", role: "user", timestamp: 7, content: [{ type: "text", text: "It was Karl" }] },
+    ],
+    dummyProfile,
+    "openai-completions",
+  );
+
+  // Must strictly alternate: user -> assistant(toolCall) -> toolResult -> assistant(bridge) -> user -> assistant(bridge) -> user
+  assert.deepEqual(
+    repaired.map((m) => m.role),
+    ["user", "assistant", "toolResult", "assistant", "user", "assistant", "user"],
+  );
+
+  // Clean alternating history is returned untouched (changed === false)
+  const clean = sanitizeConversationTurns(repaired, dummyProfile, "openai-completions");
+  assert.equal(clean.changed, false);
 });

@@ -345,6 +345,167 @@ export function toChatBlocks(content: unknown): ChatContentBlock[] {
   return blocks;
 }
 
+function makeBridgeAssistant(
+  profile: ProviderProfile,
+  api: string,
+  timestamp: number,
+  text = "[Interrupted by user]",
+): AssistantMessage {
+  return {
+    role: "assistant",
+    content: [{ type: "text", text }],
+    api: api as AssistantMessage["api"],
+    provider: profile.id,
+    model: profile.modelId,
+    usage: {
+      input: 0,
+      output: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      totalTokens: 0,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+    },
+    stopReason: "stop",
+    timestamp,
+  };
+}
+
+function isDroppedAssistant(msg: AgentMessage): boolean {
+  if (msg.role !== "assistant") return false;
+  const am = msg as AssistantMessage;
+  if (am.stopReason === "error" || am.stopReason === "aborted") return true;
+  if (!Array.isArray(am.content) || am.content.length === 0) return true;
+  const hasToolCall = am.content.some((b) => b.type === "toolCall");
+  const nonEmptyText = am.content
+    .filter(
+      (b): b is { type: "text"; text: string } => b.type === "text" && typeof b.text === "string",
+    )
+    .map((b) => b.text.trim())
+    .filter(Boolean);
+  if (!hasToolCall && nonEmptyText.length === 0) return true;
+  if (
+    !hasToolCall &&
+    nonEmptyText.length > 0 &&
+    nonEmptyText.every((t) => t.startsWith("[Model error:") || t === "[Stopped by user]")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Repairs conversation history after a midstream abort (`Stop`) or provider error so
+ * strict alternating-role templates (Mistral, Claude, Gemini) never reject the next turn
+ * with HTTP 400:
+ * - Drops errored/aborted/empty assistant turns (which pi-ai skips on the wire anyway)
+ * - Closes any unanswered toolCalls before a new user turn
+ * - Inserts a minimal `[Interrupted by user]` assistant bridge whenever a `user` turn
+ *   would directly follow a `toolResult` or another `user` turn (preserving earlier KV prefix).
+ */
+export function sanitizeConversationTurns(
+  messages: AgentMessage[],
+  profile: ProviderProfile,
+  api: string,
+): { messages: AgentMessage[]; changed: boolean } {
+  let changed = false;
+  const out: AgentMessage[] = [];
+  let pendingCalls: Array<{ id: string; name: string }> = [];
+  const answeredIds = new Set<string>();
+
+  for (const msg of messages) {
+    if (msg.role === "assistant") {
+      if (isDroppedAssistant(msg)) {
+        changed = true;
+        continue;
+      }
+      // If a previous assistant had unanswered toolCalls before another assistant, close them
+      if (pendingCalls.length > 0) {
+        for (const tc of pendingCalls) {
+          if (!answeredIds.has(tc.id)) {
+            changed = true;
+            out.push({
+              role: "toolResult",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: [{ type: "text", text: "Interrupted before completion." }],
+              isError: true,
+              timestamp: msg.timestamp ?? Date.now(),
+            });
+          }
+        }
+        pendingCalls = [];
+        answeredIds.clear();
+      }
+      const am = msg as AssistantMessage;
+      const calls: Array<{ id: string; name: string }> = [];
+      if (Array.isArray(am.content)) {
+        for (const b of am.content) {
+          if (b.type === "toolCall" && typeof b.id === "string") {
+            calls.push({ id: b.id, name: b.name });
+          }
+        }
+      }
+      pendingCalls = calls;
+      answeredIds.clear();
+      out.push(msg);
+      continue;
+    }
+
+    if (msg.role === "toolResult") {
+      if (pendingCalls.length === 0) {
+        // Orphaned tool result with no active assistant toolCall
+        changed = true;
+        continue;
+      }
+      answeredIds.add(msg.toolCallId);
+      out.push(msg);
+      continue;
+    }
+
+    if (msg.role === "user") {
+      // Close any unanswered tool calls first
+      if (pendingCalls.length > 0) {
+        for (const tc of pendingCalls) {
+          if (!answeredIds.has(tc.id)) {
+            changed = true;
+            out.push({
+              role: "toolResult",
+              toolCallId: tc.id,
+              toolName: tc.name,
+              content: [{ type: "text", text: "Interrupted by user." }],
+              isError: true,
+              timestamp: msg.timestamp ?? Date.now(),
+            });
+          }
+        }
+        pendingCalls = [];
+        answeredIds.clear();
+      }
+      const prev = out[out.length - 1];
+      if (prev && (prev.role === "toolResult" || prev.role === "user")) {
+        changed = true;
+        const prevText =
+          prev.role === "user" && Array.isArray(prev.content)
+            ? prev.content
+                .filter((b): b is { type: "text"; text: string } => b.type === "text")
+                .map((b) => b.text)
+                .join("")
+            : "";
+        const bridgeText = prevText.startsWith("[Compaction Checkpoint")
+          ? "Understood — continuing from compaction checkpoint."
+          : "[Interrupted by user]";
+        out.push(makeBridgeAssistant(profile, api, msg.timestamp ?? Date.now(), bridgeText));
+      }
+      out.push(msg);
+      continue;
+    }
+
+    out.push(msg);
+  }
+
+  return changed ? { messages: out, changed: true } : { messages, changed: false };
+}
+
 export function toAgentMessages(
   history: ChatMessage[],
   profile: ProviderProfile,
@@ -447,7 +608,7 @@ export function toAgentMessages(
       });
     }
   }
-  return out;
+  return sanitizeConversationTurns(out, profile, api).messages;
 }
 
 export class SessionController {
@@ -912,9 +1073,17 @@ export class SessionController {
       },
       streamFn: (m, ctx, opts) => models.streamSimple(m, ctx, opts),
       transformContext: async (messages, sig) => {
+        const { profile: curProfile } = this.getSessionAndWorkspace();
+        const { api: curApi } = buildPiModelBinding(curProfile);
+        const sanitized = sanitizeConversationTurns(messages, curProfile, curApi);
+        if (sanitized.changed) {
+          messages.splice(0, messages.length, ...sanitized.messages);
+          if (this.agent && this.agent.state.messages !== messages) {
+            this.agent.state.messages = [...messages];
+          }
+        }
         this.lastLoopMessages = messages;
         if (this.compacting || messages.length < 4) return messages;
-        const { profile: curProfile } = this.getSessionAndWorkspace();
         const realTokens =
           this.lastUsage.input +
           this.lastUsage.cacheRead +
@@ -1173,6 +1342,8 @@ export class SessionController {
             if (msg.stopReason === "error" && msg.errorMessage) {
               lastErrorMessage = msg.errorMessage;
               blocks.push({ type: "text", text: `\n[Model error: ${msg.errorMessage}]` });
+            } else if (msg.stopReason === "aborted" && blocks.length === 0) {
+              blocks.push({ type: "text", text: "[Stopped by user]" });
             }
             const chatMsg: ChatMessage = {
               id: currentMsgId,
